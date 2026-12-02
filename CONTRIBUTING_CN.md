@@ -19,7 +19,7 @@ uv run python -m main --gui demo_A.gif
 uv run python -m main demo_C.gif --mode C --fps 24 --export smoke.mp4
 ```
 
-`PATH` 中有 `ffmpeg` 和 `ffprobe` 时会运行 FFmpeg 集成测试。检查音画时长和音轨合成时，请用带声音的视频。Windows 上运行 `build.bat` 可以用 PyInstaller 打包。
+导出集成测试使用 `PATH` 中的 `ffmpeg` 和 `ffprobe`。在 Windows 上安装 `ffplay` 后也可运行音频进程清理测试。运行 `build.bat` 会用 PyInstaller 生成 `dist/TerminalArt.exe`。
 
 ## 代码结构
 
@@ -30,10 +30,13 @@ uv run python -m main demo_C.gif --mode C --fps 24 --export smoke.mp4
 | `src/core/char_mapper.py`、`src/core/dithering.py` | 适配字符网格、选择字形、处理抖动 |
 | `src/core/cell_frame.py` | 共用字形和 RGB 网格，生成 ANSI 文本行 |
 | `src/core/playback.py`、`src/core/audio.py` | 调度播放帧和音频 |
+| `src/core/windows_job.py` | 将 Windows 上的 FFplay 进程绑定到对应的播放会话 |
 | `src/core/terminal_renderer.py` | 更新有变化的终端行 |
 | `src/core/rasterizer.py` | 绘制桌面和导出图像使用的字符网格 |
 | `src/core/file_saver.py`、`src/core/video_encoder.py` | 导出快照或逐帧写入视频编码器 |
-| `src/gui/` | 桌面控件、黑底播放窗、预览和导出进度 |
+| `src/gui/main_window.py`、`src/gui/preview.py` | 桌面控件、画面预览和导出进度 |
+| `src/gui/player_window.py`、`src/gui/player_viewport.py` | 在桌面窗口播放和缩放字符画 |
+| `src/gui/window_geometry.py`、`src/gui/windows_window.py` | 适配屏幕可用区域，在 Windows 上拖拽缩放时保持画面比例 |
 
 播放和导出按需解码。新增渲染和导出功能时使用字符网格，由终端输出层生成 ANSI。
 

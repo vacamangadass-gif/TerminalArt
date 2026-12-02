@@ -13,7 +13,7 @@
 <p align="center">
   <b>Terminal Art Player</b>
   <br>
-  video → character art. in your terminal. in real time.
+  Live character art in a player window or your terminal.
   <br><br>
   <a href="README_CN.md">中文文档</a>
 </p>
@@ -34,13 +34,17 @@
 
 <br>
 
-## TerminalArt 1.0
+## TerminalArt 1.0.0
 
-Play videos, GIFs, and images as character art in your terminal. The desktop app previews any frame while you adjust the render settings.
+Turn videos, GIFs, and images into character art. Preview a frame as you tune the render settings, play the result in a window or a terminal, or export it to a file. [What's new in 1.0.0](CHANGELOG.md#100)
 
-### Install and run
+### Windows download
 
-Python 3.12+ and uv are required. Add FFmpeg to `PATH` for H.264 export and audio. Its `ffprobe` tool supplies video and audio timing metadata.
+Download `TerminalArt-v1.0.0-windows-x64.zip`, extract it, and run `TerminalArt.exe`. The package includes the Python runtime. Add FFmpeg to `PATH` for H.264 export and audio. `ffprobe` supplies timing metadata. [Download v1.0.0](https://github.com/Atnagnohil/TerminalArt/releases/tag/v1.0.0)
+
+### Run from source
+
+Use Python 3.12 or newer with uv.
 
 ```bash
 git clone https://github.com/Atnagnohil/TerminalArt.git
@@ -64,6 +68,8 @@ The player opens at the source dimensions and scales down to fit the monitor's w
 **适应** (fit) shows the whole image, and **铺满** (fill) crops it to fill the window. **字格** adjusts character size. **字距** and **行距** add space in pixels. Press `F11` or double-click the picture for fullscreen. Press `Esc` to leave fullscreen or close the window.
 
 Use `--console-play` to play in the current terminal. `--cols` caps the terminal character width. `--loop 0` plays once, and `--no-audio` mutes playback.
+
+On Windows, a terminal playback session owns its FFplay process. Closing the terminal ends its audio. Starting another session from the desktop app waits for the previous session to exit.
 
 ### Render modes
 

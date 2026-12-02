@@ -13,7 +13,7 @@
 <p align="center">
   <b>终端字符画播放器</b>
   <br>
-  视频 → 字符画，在终端里实时播放。
+  将视频转为字符画，在播放窗或终端里实时观看。
   <br><br>
   <a href="README.md">English</a>
 </p>
@@ -34,13 +34,17 @@
 
 <br>
 
-## TerminalArt 1.0
+## TerminalArt 1.0.0
 
-把视频、GIF 和图片转换成字符画，在终端里播放。桌面界面可以查看任意一帧，并即时预览渲染参数的变化。
+把视频、GIF 和图片转换成字符画。可以拖动预览位置调试效果，在窗口或终端播放，也可以导出文件。 [1.0.0 更新记录](CHANGELOG.md#100)
 
-### 安装和启动
+### Windows 下载
 
-需要 Python 3.12+ 和 uv。如需 H.264 导出和音频，把 FFmpeg 加入 `PATH`。随 FFmpeg 提供的 `ffprobe` 用于读取音视频的时间信息。
+下载 `TerminalArt-v1.0.0-windows-x64.zip`，解压后运行 `TerminalArt.exe`。压缩包已包含 Python 运行环境。如需 H.264 导出和音频，把 FFmpeg 加入 `PATH`。`ffprobe` 用于读取音视频的时间信息。 [下载 v1.0.0](https://github.com/Atnagnohil/TerminalArt/releases/tag/v1.0.0)
+
+### 从源码启动
+
+需要 Python 3.12 或更新版本和 uv。
 
 ```bash
 git clone https://github.com/Atnagnohil/TerminalArt.git
@@ -64,6 +68,8 @@ uv run python -m main demo_A.gif --mode C --export art.mp4 --rows 100 --fps 30
 **适应**保留整帧，**铺满**等比裁边。用**字格**调整字符大小，用**字距**和**行距**添加像素间隔。按 `F11` 或双击画面进入全屏，按 `Esc` 退出全屏或关闭窗口。
 
 `--console-play` 在当前终端播放，`--cols` 限制终端字符列数。`--loop 0` 播放一次，`--no-audio` 静音。
+
+在 Windows 上关闭终端会同时结束该次播放的 FFplay 音轨。从主界面再次播放时，会等上一次播放退出再启动。
 
 ### 四种渲染方式
 

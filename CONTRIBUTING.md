@@ -19,7 +19,7 @@ uv run python -m main --gui demo_A.gif
 uv run python -m main demo_C.gif --mode C --fps 24 --export smoke.mp4
 ```
 
-The FFmpeg integration test runs when `ffmpeg` and `ffprobe` are on `PATH`. Use a real video with audio to check timing and muxing. Run `build.bat` on Windows to create the PyInstaller executable.
+Export integration tests use `ffmpeg` and `ffprobe` on `PATH`. On Windows, install `ffplay` as well to run the audio process cleanup test. Run `build.bat` on Windows to build `dist/TerminalArt.exe` with PyInstaller.
 
 ## Code map
 
@@ -30,10 +30,13 @@ The FFmpeg integration test runs when `ffmpeg` and `ffprobe` are on `PATH`. Use 
 | `src/core/char_mapper.py`, `src/core/dithering.py` | Fit the character grid, select glyphs, and dither colors |
 | `src/core/cell_frame.py` | Share glyph and RGB grids across outputs and write ANSI rows |
 | `src/core/playback.py`, `src/core/audio.py` | Schedule video frames and audio |
+| `src/core/windows_job.py` | Tie each Windows FFplay process to its playback session |
 | `src/core/terminal_renderer.py` | Update changed terminal rows |
 | `src/core/rasterizer.py` | Draw the cell grid for the desktop and pixel exports |
 | `src/core/file_saver.py`, `src/core/video_encoder.py` | Export snapshots or stream frames into the encoder |
-| `src/gui/` | Desktop controls, black playback window, preview, and export progress |
+| `src/gui/main_window.py`, `src/gui/preview.py` | Desktop controls, frame previews, and export progress |
+| `src/gui/player_window.py`, `src/gui/player_viewport.py` | Play and scale character art in the desktop window |
+| `src/gui/window_geometry.py`, `src/gui/windows_window.py` | Fit the window to the monitor and lock the picture ratio while resizing on Windows |
 
 Playback and export decode frames as needed. Keep ANSI formatting at the terminal boundary. Use the cell grid for new rendering and export features.
 
