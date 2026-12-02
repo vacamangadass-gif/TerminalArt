@@ -40,14 +40,14 @@
 
 ### Windows 下载
 
-下载 `TerminalArt-v1.0.0-windows-x64.zip`，解压后运行 `TerminalArt.exe`。压缩包已包含 Python 运行环境。如需 H.264 导出和音频，把 FFmpeg 加入 `PATH`。`ffprobe` 用于读取音视频的时间信息。 [下载 v1.0.0](https://github.com/Atnagnohil/TerminalArt/releases/tag/v1.0.0)
+下载 `TerminalArt-v1.0.0-windows-x64.zip`，解压后运行 `TerminalArt.exe`。压缩包已包含 Python 运行环境。如需 H.264 导出和音频，把 FFmpeg 加入 `PATH`。`ffprobe` 用于读取音视频的时间信息。 [下载 v1.0.0](https://github.com/vacamangadass-gif/TerminalArt/releases/tag/v1.0.0)
 
 ### 从源码启动
 
 需要 Python 3.12 或更新版本和 uv。
 
 ```bash
-git clone https://github.com/Atnagnohil/TerminalArt.git
+git clone https://github.com/vacamangadass-gif/TerminalArt.git
 cd TerminalArt
 uv sync
 uv run python -m main

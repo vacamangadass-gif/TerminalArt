@@ -7,7 +7,7 @@ Got an idea or a fix? PRs welcome.
 ## Getting set up
 
 ```bash
-git clone https://github.com/Atnagnohil/TerminalArt.git && cd TerminalArt
+git clone https://github.com/vacamangadass-gif/TerminalArt.git && cd TerminalArt
 uv sync
 ```
 

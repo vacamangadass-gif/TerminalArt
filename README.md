@@ -40,14 +40,14 @@ Turn videos, GIFs, and images into character art. Preview a frame as you tune th
 
 ### Windows download
 
-Download `TerminalArt-v1.0.0-windows-x64.zip`, extract it, and run `TerminalArt.exe`. The package includes the Python runtime. Add FFmpeg to `PATH` for H.264 export and audio. `ffprobe` supplies timing metadata. [Download v1.0.0](https://github.com/Atnagnohil/TerminalArt/releases/tag/v1.0.0)
+Download `TerminalArt-v1.0.0-windows-x64.zip`, extract it, and run `TerminalArt.exe`. The package includes the Python runtime. Add FFmpeg to `PATH` for H.264 export and audio. `ffprobe` supplies timing metadata. [Download v1.0.0](https://github.com/vacamangadass-gif/TerminalArt/releases/tag/v1.0.0)
 
 ### Run from source
 
 Use Python 3.12 or newer with uv.
 
 ```bash
-git clone https://github.com/Atnagnohil/TerminalArt.git
+git clone https://github.com/vacamangadass-gif/TerminalArt.git
 cd TerminalArt
 uv sync
 uv run python -m main
