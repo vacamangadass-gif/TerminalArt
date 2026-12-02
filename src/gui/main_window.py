@@ -1,440 +1,316 @@
-"""tkinter GUI 主窗口"""
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-import threading
-import os
-import sys
+"""Desktop character-art preview, terminal launcher and export window."""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import subprocess
-from core.media_decoder import MediaDecoder
-from core.char_mapper import (
-    CHAR_SETS, CharMapper,
-)
-from core.file_saver import FileSaver
-from core.char_mapper import create_mapper
-from utils.terminal_utils import get_terminal_size
+import sys
+from threading import Event
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from PIL import ImageTk
+
+from core.file_saver import DEFAULT_EXPORT_ROWS, export_media
+from core.media_decoder import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from core.video_encoder import ExportCancelled
+from gui.preview import PreviewRequest, PreviewWorker
+from gui.render_controls import RenderControls
+from gui.theme import CANVAS, MUTED, apply_theme
+
+_SAVE_TYPES = [("MP4 视频", "*.mp4"), ("AVI 视频", "*.avi"), ("PNG 图像", "*.png"),
+               ("纯文本", "*.txt"), ("HTML", "*.html")]
+
+
+class _ExportJob:
+    def __init__(self, executor, source, destination, settings, rows, fps):
+        self.cancel = Event()
+        self.progress = (0, None)
+        self.future = executor.submit(export_media, source, destination, settings,
+                                      rows=rows, fps_limit=fps, progress=self._report,
+                                      cancel=self.cancel)
+
+    def _report(self, current: int, total: int | None):
+        self.progress = (current, total)
 
 
 class TerminalArtGUI:
-    """TerminalArt 主窗口"""
-
-    def __init__(self):
+    def __init__(self, source: str | None = None):
         self.root = tk.Tk()
-        self.root.title("TerminalArt v1.0")
-        self.root.geometry("600x600")
-        self.root.resizable(False, False)
+        self.root.title("TerminalArt")
+        self.root.geometry("1080x740")
+        self.root.minsize(790, 660)
+        apply_theme(self.root)
 
-        self.file_path = tk.StringVar()
-        self.mode = tk.StringVar(value="A")
-        self._style_key = "classic"
-        self._dot_mode = tk.BooleanVar(value=False)
-        self.threshold = tk.IntVar(value=128)
-        self.width = tk.IntVar(value=120)
-        self.fps_limit = tk.DoubleVar(value=30.0)
-        self.loop_play = tk.BooleanVar(value=True)
-        self.save_height = tk.IntVar(value=200)
-        self.status_text = tk.StringVar(value="就绪")
+        self.source = ""
+        self.file_name = tk.StringVar(self.root, "未选择媒体")
+        self.status = tk.StringVar(self.root, "")
+        self.preview_info = tk.StringVar(self.root, "")
+        self.preview_position = tk.DoubleVar(self.root, 0)
+        self.export_rows = tk.IntVar(self.root, DEFAULT_EXPORT_ROWS)
 
-        self._play_proc: subprocess.Popen | None = None
+        self._preview = PreviewWorker()
+        self._preview_timer = None
+        self._preview_token = 0
+        self._photo = None
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="terminalart-export")
+        self._export_job = None
+        self._play_proc = None
+        self._stopping_players = []
+        self._closing = False
 
-        self._build_ui()
+        self._build()
+        self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self.root.bind("<Control-o>", lambda _event: self._choose_file())
+        self.root.after(50, self._poll)
+        if source:
+            self._set_source(source)
 
-    def _build_ui(self):
-        pad = {"padx": 12, "pady": 4}
+    def _build(self):
+        header = ttk.Frame(self.root, padding=(20, 14))
+        header.pack(fill="x")
+        ttk.Label(header, text="TerminalArt", style="Heading.TLabel").pack(side="left")
+        ttk.Button(header, text="打开媒体", command=self._choose_file).pack(side="right")
+        ttk.Label(header, textvariable=self.file_name, style="Muted.TLabel").pack(
+            side="right", padx=(16, 12))
 
-        # ── 文件区 ──
-        file_frame = ttk.LabelFrame(self.root, text="文件", padding=8)
-        file_frame.pack(fill="x", **pad)
+        body = ttk.Frame(self.root, padding=(20, 0, 20, 0))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.columnconfigure(1, minsize=280)
+        body.rowconfigure(0, weight=1)
 
-        file_row = ttk.Frame(file_frame)
-        file_row.pack(fill="x")
-        ttk.Button(file_row, text="选择文件", command=self._on_file_select).pack(
-            side="left", padx=(0, 8))
-        ttk.Entry(file_row, textvariable=self.file_path, state="readonly").pack(
-            side="left", fill="x", expand=True)
+        preview = ttk.Frame(body)
+        preview.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        self.canvas = tk.Canvas(preview, bg=CANVAS, highlightthickness=0, width=360, height=280)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Configure>", self._schedule_preview)
+        timeline = ttk.Frame(preview, padding=(0, 9, 0, 0))
+        timeline.pack(fill="x")
+        ttk.Label(timeline, text="预览位置").pack(side="left", padx=(0, 10))
+        self.timeline = ttk.Scale(timeline, from_=0, to=1, variable=self.preview_position,
+                                  command=self._schedule_preview, state="disabled")
+        self.timeline.pack(side="left", fill="x", expand=True)
+        ttk.Label(preview, textvariable=self.preview_info, style="Muted.TLabel").pack(
+            anchor="w", pady=(6, 0))
 
-        # ── 方案区 ──
-        mode_frame = ttk.LabelFrame(self.root, text="字符方案", padding=8)
-        mode_frame.pack(fill="x", **pad)
+        sidebar = ttk.Frame(body, style="Panel.TFrame", padding=14)
+        sidebar.grid(row=0, column=1, sticky="nsew")
+        self.controls = RenderControls(sidebar, self._schedule_preview)
+        self.controls.pack(fill="x")
+        ttk.Separator(sidebar).pack(fill="x", pady=10)
+        playback = ttk.Frame(sidebar, style="Panel.TFrame")
+        playback.pack(fill="x")
+        self.play_button = ttk.Button(playback, text="播放", command=self._start_playback,
+                                      state="disabled")
+        self.play_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.terminal_button = ttk.Button(playback, text="终端", state="disabled",
+                                          command=lambda: self._start_playback(terminal=True))
+        self.terminal_button.pack(side="left", padx=(0, 6))
+        self.stop_button = ttk.Button(playback, text="停止", command=self._stop_playback,
+                                      state="disabled")
+        self.stop_button.pack(side="right")
 
-        ttk.Radiobutton(mode_frame, text="A - ASCII 黑白（字符艺术家）",
-                        variable=self.mode, value="A",
-                        command=self._on_mode_change).pack(anchor="w")
-        ttk.Radiobutton(mode_frame, text="B - ANSI 真彩色",
-                        variable=self.mode, value="B",
-                        command=self._on_mode_change).pack(anchor="w")
-        ttk.Radiobutton(mode_frame, text="C - 半块高清彩色（推荐）",
-                        variable=self.mode, value="C",
-                        command=self._on_mode_change).pack(anchor="w")
-        ttk.Radiobutton(mode_frame, text="D - 盲文点阵超分辨率（等效 8 倍像素点）",
-                        variable=self.mode, value="D",
-                        command=self._on_mode_change).pack(anchor="w")
+        options = ttk.Frame(sidebar, style="Panel.TFrame")
+        options.pack(fill="x", pady=(14, 8))
+        ttk.Label(options, text="导出字符行数", style="Panel.TLabel").pack(side="left")
+        ttk.Spinbox(options, from_=1, to=500, width=5, textvariable=self.export_rows).pack(side="right")
+        self.export_button = ttk.Button(sidebar, text="导出…", style="Primary.TButton",
+                                        command=self._start_export, state="disabled")
+        self.export_button.pack(fill="x")
+        self.progress = ttk.Progressbar(sidebar)
+        self.progress_text = ttk.Label(sidebar, style="Detail.TLabel")
+        ttk.Label(self.root, textvariable=self.status, style="Muted.TLabel",
+                  padding=(20, 10)).pack(fill="x")
 
-        # 盲文提示标签（仅方案 D 时显示）
-        self.braille_tip_row = ttk.Frame(mode_frame)
-        ttk.Label(self.braille_tip_row, text="  提示: 若终端显示为方块，请在 Windows Terminal 中运行，或更换等宽中文字体",
-                  foreground="gray").pack(side="left")
-
-        # 风格选择器（仅方案 A 时显示）
-        self.style_row = ttk.Frame(mode_frame)
-        ttk.Label(self.style_row, text="  字符风格:").pack(side="left")
-        style_names = [v["name"] for v in CHAR_SETS.values()]
-        self.style_combo = ttk.Combobox(
-            self.style_row, state="readonly", width=20,
-            values=style_names)
-        self.style_combo.current(0)
-        self.style_combo.pack(side="left", padx=(4, 0))
-        self.style_combo.bind("<<ComboboxSelected>>", self._on_style_change)
-        self.style_row.pack(fill="x", pady=(4, 0))
-
-        # 点阵模式复选框（仅方案 B 时显示）
-        self.dot_row = ttk.Frame(mode_frame)
-        ttk.Checkbutton(self.dot_row, text="点阵模式（仅保留彩色 .）",
-                        variable=self._dot_mode,
-                        command=self._on_dot_mode_change).pack(anchor="w")
-
-        # ── 参数区 ──
-        param_frame = ttk.LabelFrame(self.root, text="参数", padding=8)
-        param_frame.pack(fill="x", **pad)
-
-        width_row = ttk.Frame(param_frame)
-        width_row.pack(fill="x", pady=2)
-        ttk.Label(width_row, text="字符宽度").pack(side="left")
-        ttk.Scale(width_row, from_=40, to=400, variable=self.width,
-                  orient="horizontal", command=self._on_width_change).pack(
-            side="left", fill="x", expand=True, padx=8)
-        self.width_label = ttk.Label(width_row, text=str(self.width.get()))
-        self.width_label.pack(side="right")
-
-        fps_row = ttk.Frame(param_frame)
-        fps_row.pack(fill="x", pady=2)
-        ttk.Label(fps_row, text="帧率上限").pack(side="left")
-        ttk.Scale(fps_row, from_=1, to=60, variable=self.fps_limit,
-                  orient="horizontal", command=self._on_fps_change).pack(
-            side="left", fill="x", expand=True, padx=8)
-        self.fps_label = ttk.Label(fps_row, text=f"{self.fps_limit.get():.0f} fps")
-        self.fps_label.pack(side="right")
-
-        ttk.Checkbutton(param_frame, text="循环播放",
-                        variable=self.loop_play).pack(anchor="w")
-
-        # 点阵阈值（方案 A 点阵风格 / 方案 B 点阵模式 时显示）
-        self.thresh_row = ttk.Frame(param_frame)
-        ttk.Label(self.thresh_row, text="点阵阈值").pack(side="left")
-        ttk.Scale(self.thresh_row, from_=0, to=255, variable=self.threshold,
-                  orient="horizontal", command=self._on_threshold_change).pack(
-            side="left", fill="x", expand=True, padx=8)
-        self.thresh_label = ttk.Label(self.thresh_row,
-                                      text=str(self.threshold.get()))
-        self.thresh_label.pack(side="right")
-
-        # ── 控制区 ──
-        ctrl_frame = ttk.LabelFrame(self.root, text="控制", padding=8)
-        ctrl_frame.pack(fill="x", **pad)
-
-        btn_row = ttk.Frame(ctrl_frame)
-        btn_row.pack(fill="x")
-        ttk.Button(btn_row, text="在终端播放", command=self._on_play).pack(
-            side="left", padx=(0, 8))
-        ttk.Button(btn_row, text="停止", command=self._on_stop).pack(
-            side="left", padx=(0, 8))
-        ttk.Button(btn_row, text="保存为视频", command=self._on_save).pack(
-            side="left")
-
-        # 视频保存高度
-        save_h_row = ttk.Frame(ctrl_frame)
-        save_h_row.pack(fill="x", pady=(4, 0))
-        ttk.Label(save_h_row, text="视频字符高度").pack(side="left")
-        ttk.Scale(save_h_row, from_=50, to=500, variable=self.save_height,
-                  orient="horizontal",
-                  command=self._on_save_height_change).pack(
-            side="left", fill="x", expand=True, padx=8)
-        self.save_height_label = ttk.Label(
-            save_h_row, text=str(self.save_height.get()))
-        self.save_height_label.pack(side="right")
-
-        # 保存进度条
-        self.progress_row = ttk.Frame(ctrl_frame)
-        self.progress_bar = ttk.Progressbar(
-            self.progress_row, mode="determinate", length=300)
-        self.progress_bar.pack(side="left", padx=(0, 8))
-        self.progress_label = ttk.Label(self.progress_row, text="")
-
-        # ── 状态栏 ──
-        status_frame = ttk.Frame(self.root)
-        status_frame.pack(fill="x", side="bottom", **pad)
-        ttk.Label(status_frame, textvariable=self.status_text).pack(side="left")
-        # 终端尺寸提示
-        ttk.Label(status_frame, text="终端:").pack(side="right", padx=(0, 2))
-        self.term_label = ttk.Label(status_frame, text="")
-        self.term_label.pack(side="right", padx=(0, 8))
-        self._update_term_label()
-
-    def _update_term_label(self):
-        cols, lines = get_terminal_size()
-        self.term_label.config(text=f"{cols}x{lines}")
-
-    def _on_file_select(self):
-        path = filedialog.askopenfilename(
-            title="选择媒体文件",
-            filetypes=[
-                ("支持的所有格式", "*.mp4;*.avi;*.mov;*.mkv;*.flv;*.wmv;"
-                                   "*.jpg;*.jpeg;*.png;*.bmp;*.gif"),
-                ("视频文件", "*.mp4;*.avi;*.mov;*.mkv;*.flv;*.wmv"),
-                ("图片文件", "*.jpg;*.jpeg;*.png;*.bmp;*.gif"),
-            ])
+    def _choose_file(self):
+        if self._closing:
+            return
+        patterns = tuple(f"*{ext}" for ext in (*VIDEO_EXTENSIONS, *IMAGE_EXTENSIONS))
+        path = filedialog.askopenfilename(parent=self.root, title="打开媒体",
+                                          filetypes=[("媒体文件", patterns), ("所有文件", "*")])
         if path:
-            self.file_path.set(path)
-            self.status_text.set(f"已选择: {os.path.basename(path)}")
+            self._set_source(path)
 
-    def _on_mode_change(self):
+    def _set_source(self, path: str):
         self._stop_playback()
-        mode = self.mode.get()
-        if mode == "A":
-            self.style_row.pack(fill="x", pady=(4, 0))
-            self.dot_row.pack_forget()
-            self.braille_tip_row.pack_forget()
-        elif mode == "B":
-            self.style_row.pack_forget()
-            self.dot_row.pack(fill="x", pady=(4, 0))
-            self.braille_tip_row.pack_forget()
-        elif mode == "C":
-            self.style_row.pack_forget()
-            self.dot_row.pack_forget()
-            self.thresh_row.pack_forget()
-            self.braille_tip_row.pack_forget()
-        elif mode == "D":
-            self.style_row.pack_forget()
-            self.dot_row.pack_forget()
-            self.braille_tip_row.pack(fill="x", pady=(4, 0))
-        self._update_thresh_visibility()
-        self.status_text.set(f"方案 {mode} 已选择")
+        self.source = str(Path(path).resolve())
+        name = Path(path).name
+        self.file_name.set(name if len(name) <= 48 else name[:32] + "…" + name[-12:])
+        self.preview_position.set(0)
+        self.timeline.configure(state="disabled")
+        self.preview_info.set("")
+        self.status.set("")
+        self._photo = None
+        self.play_button.configure(state="normal")
+        self.terminal_button.configure(state="normal")
+        if self._export_job is None:
+            self.export_button.configure(state="normal")
+        self._schedule_preview()
 
-    def _on_style_change(self, _event=None):
-        self._stop_playback()
-        name_to_key = {v["name"]: k for k, v in CHAR_SETS.items()}
-        name = self.style_combo.get()
-        if name in name_to_key:
-            self._style_key = name_to_key[name]
-            self.status_text.set(f"字符风格: {name}")
-        self._update_thresh_visibility()
+    def _schedule_preview(self, _event=None):
+        if self._closing:
+            return
+        self._preview_token += 1
+        if self._preview_timer is not None:
+            self.root.after_cancel(self._preview_timer)
+        self._paint_preview()
+        if self.source:
+            self._preview_timer = self.root.after(90, self._request_preview)
 
-    def _on_dot_mode_change(self):
-        self._stop_playback()
-        self._update_thresh_visibility()
+    def _request_preview(self):
+        self._preview_timer = None
+        viewport = (self.canvas.winfo_width(), self.canvas.winfo_height())
+        self._preview.submit(PreviewRequest(self._preview_token, self.source,
+                                            self.preview_position.get(), viewport,
+                                            round(self.controls.columns.get()),
+                                            self.controls.settings()))
 
-    def _update_thresh_visibility(self):
-        """根据当前模式和风格决定是否显示阈值滑块"""
-        mode = self.mode.get()
-        show = False
-        if mode == "A" and self._style_key == "dot":
-            show = True
-        elif mode == "B" and self._dot_mode.get():
-            show = True
-        elif mode == "D":
-            show = True
-
-        if show:
-            self.thresh_row.pack(fill="x", pady=2)
+    def _paint_preview(self, message: str | None = None):
+        self.canvas.delete("preview")
+        point = (self.canvas.winfo_width() // 2, self.canvas.winfo_height() // 2)
+        if self._photo is not None and message is None:
+            self.canvas.create_image(*point, image=self._photo, tags="preview")
         else:
-            self.thresh_row.pack_forget()
+            text = message or ("正在生成预览…" if self.source else "打开媒体以预览字符画")
+            self.canvas.create_text(*point, text=text, fill=MUTED, tags="preview",
+                                    width=max(180, self.canvas.winfo_width() - 40))
 
-    def _on_threshold_change(self, val):
-        v = int(float(val))
-        self.thresh_label.config(text=str(v))
+    def _poll(self):
+        result = self._preview.take_result()
+        if result and result.token == self._preview_token and not self._closing:
+            if result.error:
+                self._photo = None
+                self.preview_info.set("")
+                self._paint_preview(result.error)
+            else:
+                self._photo = ImageTk.PhotoImage(result.image, master=self.root)
+                source_w, source_h = result.dimensions
+                grid = result.grid
+                position = f"  ·  第 {result.frame_index + 1}/{result.frame_count} 帧" if (
+                    result.frame_count > 1) else ""
+                self.preview_info.set(f"源画面 {source_w} × {source_h}  ·  "
+                                      f"字符网格 {grid.terminal_columns} × {grid.rows}{position}")
+                self.timeline.configure(state="normal" if result.seekable else "disabled")
+                self._paint_preview()
 
-    def _on_width_change(self, val):
-        v = int(float(val))
-        self.width_label.config(text=str(v))
-        self._update_term_label()
+        if self._play_proc is not None and self._play_proc.poll() is not None:
+            code = self._play_proc.returncode
+            self._stop_playback(update_status=False)
+            self.status.set("播放结束" if code in (0, 130) else f"播放程序退出（{code}）")
+        self._stopping_players = [player for player in self._stopping_players if player.poll() is None]
+        if self._export_job is not None:
+            self._poll_export()
+        if (self._closing and self._export_job is None and not self._preview.is_alive()
+                and not self._stopping_players):
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self.root.destroy()
+        else:
+            self.root.after(50, self._poll)
 
-    def _on_fps_change(self, val):
-        v = int(float(val))
-        self.fps_label.config(text=f"{v} fps")
-
-    def _on_save_height_change(self, val):
-        v = int(float(val))
-        self.save_height_label.config(text=str(v))
-
-    def _on_play(self):
-        if not self.file_path.get():
-            messagebox.showwarning("提示", "请先选择媒体文件")
+    def _start_playback(self, *, terminal: bool = False):
+        self._stop_playback(update_status=False)
+        if terminal and sys.platform != "win32" and not sys.stdout.isatty():
+            messagebox.showerror("无法打开终端", "请从终端启动 TerminalArt。", parent=self.root)
             return
 
-        self._stop_playback()
+        options = self.controls.settings()
+        command = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            command += ["-m", "main"]
+        command += [self.source, "--console-play" if terminal else "--player",
+                    "--stop-on-parent-close", "--mode", options.mode,
+                    "--style", options.style, "--dot-mode", str(int(options.dot_mode)),
+                    "--threshold", str(options.threshold), "--palette", options.palette,
+                    "--fps", str(round(self.controls.fps.get())),
+                    "--loop", str(int(self.controls.loop.get()))]
+        if terminal:
+            command += ["--cols", str(round(self.controls.columns.get()))]
+        if options.dither:
+            command += ["--dither", options.dither]
+        flag = "CREATE_NEW_CONSOLE" if terminal else "CREATE_NO_WINDOW"
+        try:
+            self._play_proc = subprocess.Popen(
+                command, stdin=subprocess.PIPE,
+                creationflags=getattr(subprocess, flag, 0),
+            )
+        except OSError as error:
+            messagebox.showerror("无法打开播放窗口", str(error), parent=self.root)
+            return
+        self.stop_button.configure(state="normal")
+        self.status.set("终端播放中" if terminal else "窗口播放中")
 
-        mode = self.mode.get()
-        if getattr(sys, 'frozen', False):
-            cmd = [sys.executable, "--console-play", self.file_path.get()]
-        else:
-            cmd = [sys.executable, "-m", "main", "--console-play",
-                   self.file_path.get()]
-        cmd += [
-            "--mode", mode,
-            "--fps", str(int(self.fps_limit.get())),
-            "--loop", "1" if self.loop_play.get() else "0",
-            "--cols", str(self.width.get()),
-        ]
-        if mode == "A":
-            cmd += ["--style", self._style_key,
-                    "--threshold", str(self.threshold.get())]
-        elif mode == "B":
-            cmd += ["--dot-mode", "1" if self._dot_mode.get() else "0",
-                    "--threshold", str(self.threshold.get())]
-        elif mode == "D":
-            cmd += ["--threshold", str(self.threshold.get())]
-
-        self._play_proc = subprocess.Popen(
-            cmd, creationflags=subprocess.CREATE_NEW_CONSOLE)
-        self.status_text.set(f"新终端已启动 | 模式:{mode} | 宽度:{self.width.get()}")
-
-    def _stop_playback(self):
-        """终止播放子进程"""
-        if self._play_proc:
-            try:
-                self._play_proc.kill()
-            except Exception:
-                pass
+    def _stop_playback(self, update_status=True):
+        if self._play_proc is not None:
+            self._play_proc.stdin.close()
+            if self._play_proc.poll() is None:
+                self._stopping_players.append(self._play_proc)
             self._play_proc = None
+            self.stop_button.configure(state="disabled")
+            if update_status:
+                self.status.set("已停止播放")
 
-    def _on_stop(self):
-        self._stop_playback()
-        self.status_text.set("已停止")
+    def _start_export(self):
+        if self._export_job is not None:
+            self._export_job.cancel.set()
+            self.export_button.configure(state="disabled", text="正在取消…")
+            return
+        try:
+            rows = self.export_rows.get()
+            if not 1 <= rows <= 500:
+                raise ValueError
+        except (tk.TclError, ValueError):
+            messagebox.showerror("导出参数", "请输入 1–500 之间的字符行数。", parent=self.root)
+            return
+        destination = filedialog.asksaveasfilename(
+            parent=self.root, title="导出字符画", filetypes=_SAVE_TYPES, defaultextension=".mp4",
+            initialfile=f"{Path(self.source).stem}-terminalart",
+        )
+        if not destination:
+            return
+        self._export_job = _ExportJob(self._executor, self.source, destination,
+                                      self.controls.settings(), rows, round(self.controls.fps.get()))
+        self.export_button.configure(text="取消导出")
+        self.progress.configure(mode="indeterminate")
+        self.progress.pack(fill="x", pady=(8, 0))
+        self.progress.start(15)
+        self.progress_text.configure(text="准备导出…")
+        self.progress_text.pack(anchor="w", pady=(4, 0))
 
-    def _set_controls_state(self, state: str):
-        """递归设置/禁用交互式控件，保持进度条和标签处于活动状态"""
-        def traverse(widget):
-            if isinstance(widget, (ttk.Button, ttk.Scale, ttk.Combobox, ttk.Checkbutton, ttk.Radiobutton, ttk.Entry)):
-                try:
-                    widget.configure(state=state)
-                except tk.TclError:
-                    pass
-            for child in widget.winfo_children():
-                traverse(child)
-        traverse(self.root)
-
-    def _on_save(self):
-        if not self.file_path.get():
-            messagebox.showwarning("提示", "请先选择媒体文件")
+    def _poll_export(self):
+        job = self._export_job
+        if not job.future.done():
+            current, total = job.progress
+            if total is not None:
+                if str(self.progress.cget("mode")) != "determinate":
+                    self.progress.stop()
+                    self.progress.configure(mode="determinate")
+                self.progress.configure(maximum=total, value=current)
+            if current:
+                self.progress_text.configure(text=f"{current} / {total} 帧" if total else f"{current} 帧")
             return
 
-        path = filedialog.asksaveasfilename(
-            defaultextension=".mp4",
-            filetypes=[("MP4 视频", "*.mp4"), ("AVI 视频", "*.avi")])
-        if not path:
-            return
+        self._export_job = None
+        self.progress.stop()
+        self.progress.pack_forget()
+        self.progress_text.pack_forget()
+        self.export_button.configure(state="normal", text="导出…")
+        try:
+            destination = job.future.result()
+            self.status.set(f"已导出 {Path(destination).name}")
+        except ExportCancelled:
+            self.status.set("已取消导出")
+        except Exception as error:
+            self.status.set("导出失败")
+            if not self._closing:
+                messagebox.showerror("导出失败", str(error), parent=self.root)
 
-        # 快照当前所有关键参数，保证线程安全
-        file_path_snap = self.file_path.get()
-        video_h_snap = self.save_height.get()
-        mode_snap = self.mode.get()
-        style_snap = self._style_key
-        dot_mode_snap = self._dot_mode.get()
-        threshold_snap = self.threshold.get()
-        fps_limit_snap = self.fps_limit.get()
-
-        # 禁用交互控件，避免多次点击或调参冲突
-        self._set_controls_state("disabled")
-
-        # 初始化并显示进度条
-        self.progress_row.pack(fill="x", pady=(4, 0))
-        self.progress_bar["value"] = 0
-        self.progress_label.config(text="0/0")
-        self.status_text.set("正在初始化后台任务...")
-
-        # 用于主线程与后台线程同步的状态字典
-        progress_data = {
-            "current": 0,
-            "total": 0,
-            "status": "正在解码源文件...",
-            "done": False,
-            "error": None
-        }
-
-        def save_thread_fn():
-            try:
-                # 1. 解码源文件
-                progress_data["status"] = "正在解码源文件..."
-                dec = MediaDecoder(file_path_snap)
-                fps = min(dec.get_fps(), fps_limit_snap)
-                raw_frames = dec.read_all_frames()
-                if not raw_frames:
-                    dec.release()
-                    progress_data["error"] = "无法从文件中解码任何帧"
-                    progress_data["done"] = True
-                    return
-                source_audio = dec.extract_audio()
-                vh, vw = raw_frames[0].shape[:2]
-                dec.release()
-
-                # 2. 计算字符宽高与渲染
-                video_width = max(40, video_h_snap * 2 * vw // vh)
-                progress_data["status"] = f"正在渲染字符帧 ({video_width}x{video_h_snap})..."
-                progress_data["total"] = len(raw_frames)
-
-                mapper = create_mapper(
-                    mode=mode_snap,
-                    width=video_width,
-                    max_lines=video_h_snap,
-                    style=style_snap,
-                    dot_mode=dot_mode_snap,
-                    threshold=threshold_snap
-                )
-
-                save_frames = []
-                for idx, f in enumerate(raw_frames):
-                    save_frames.append(mapper.frame_to_str(f))
-                    progress_data["current"] = idx + 1
-
-                # 3. 编码保存视频
-                progress_data["status"] = "正在编码视频..."
-                progress_data["current"] = 0  # 重新为编码阶段计数
-
-                def update_cb(current, total):
-                    progress_data["current"] = current
-                    progress_data["total"] = total
-                    progress_data["status"] = f"正在编码视频 ({current}/{total})..."
-
-                FileSaver.save_video(
-                    save_frames, path, fps=fps,
-                    source_audio=source_audio,
-                    progress_cb=update_cb
-                )
-                progress_data["done"] = True
-            except Exception as e:
-                import traceback
-                traceback.print_exc()
-                progress_data["error"] = str(e)
-                progress_data["done"] = True
-
-        # 启动后台工作线程
-        threading.Thread(target=save_thread_fn, daemon=True).start()
-
-        # 主线程定时轮询更新 GUI 状态
-        def check_status():
-            if progress_data["error"]:
-                messagebox.showerror("错误", f"保存失败: {progress_data['error']}")
-                self.progress_row.pack_forget()
-                self._set_controls_state("normal")
-                self.status_text.set("保存失败")
-                return
-
-            if progress_data["done"]:
-                self.progress_row.pack_forget()
-                self._set_controls_state("normal")
-                self.status_text.set(f"已保存: {os.path.basename(path)}")
-                messagebox.showinfo("成功", f"视频保存成功！\n文件路径: {path}")
-                return
-
-            # 更新 UI 进度和文本
-            self.status_text.set(progress_data["status"])
-            if progress_data["total"] > 0:
-                self.progress_bar["maximum"] = progress_data["total"]
-                self.progress_bar["value"] = progress_data["current"]
-                self.progress_label.config(text=f"{progress_data['current']}/{progress_data['total']}")
-
-            self.root.after(100, check_status)
-
-        self.root.after(100, check_status)
+    def _close(self):
+        self._closing = True
+        self._stop_playback(update_status=False)
+        self._preview.close()
+        self.root.withdraw()
+        if self._export_job is not None:
+            self._export_job.cancel.set()
 
     def run(self):
         self.root.mainloop()

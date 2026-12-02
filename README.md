@@ -34,139 +34,56 @@
 
 <br>
 
-### what
+## TerminalArt 1.0
 
-drop a video or image on it. it plays back as animated character art in your terminal.
+Play videos, GIFs, and images as character art in your terminal. The desktop app previews any frame while you adjust the render settings.
 
-- **4 backends** — ASCII density · ANSI true color · half-block HD · braille dot matrix
-- **6 character styles** — classic gradient, minimal lines, matrix 01, ink brush, vintage print, dot matrix
-- **dot-matrix mode** — binary `*` threshold for modes A & B
-- **braille super-resolution** — 8 dots per character cell, 4× finer than single-char
-- **ordered dithering** — Bayer 4×4 or Floyd-Steinberg for smooth halftones
-- **dedicated terminal** — pops a new window auto-sized to your video
-- **audio passthrough** — ffmpeg extracts the track, loops with frames
-- **export** — render to MP4 (H.264), adjustable char height, multi-threaded
+### Install and run
 
-<br>
-
-### install
+Python 3.12+ and uv are required. Add FFmpeg to `PATH` for H.264 export and audio. Its `ffprobe` tool supplies video and audio timing metadata.
 
 ```bash
-git clone https://github.com/Atnagnohil/TerminalArt.git && cd TerminalArt
+git clone https://github.com/Atnagnohil/TerminalArt.git
+cd TerminalArt
 uv sync
+uv run python -m main
 ```
 
-Python 3.12+. ffmpeg optional (export audio only).
-
-<br>
-
-### run
+Open a file, choose a render mode, and click **播放** (play) to open the built-in black playback window. **终端** (terminal) opens a separate console on Windows. Drag **预览位置** (preview position) in the main window to inspect a frame.
 
 ```bash
-uv run python -m main                     # GUI
-uv run python -m main video.mp4           # CLI quick-play
-uv run python -m main --console-play video.mp4 --mode C   # auto-fit terminal
+uv run python -m main --gui demo_A.gif
+uv run python -m main --player demo_C.gif --mode A --style contour
+uv run python -m main demo_A.gif --mode A --style contour --loop 0
+uv run python -m main demo_C.gif --mode D --dither ordered --threshold 110
+uv run python -m main demo_A.gif --mode C --export art.mp4 --rows 100 --fps 30
 ```
 
-<br>
+The player window centers the picture and refits it when you resize. **适应** (fit) shows the whole image, and **铺满** (fill) crops it to fill the window. **字格** adjusts character size. **字距** and **行距** add space in pixels. Press `F11` or double-click the picture for fullscreen. Press `Esc` to leave fullscreen or close the window.
 
-### modes
+Use `--console-play` to play in the current terminal. `--cols` caps the terminal character width. `--loop 0` plays once, and `--no-audio` mutes playback.
 
-> **A · ASCII**
-> grayscale mapped to character density. choose from 6 styles in the dropdown or `--style`.
+### Render modes
 
-> **B · ANSI Color**
-> every pixel a colored `█`. 24-bit, closest to source.
+| Mode | Output | Options |
+|:---|:---|:---|
+| **A** | Monochrome ASCII | `--style classic`, `contour`, `minimal`, `matrix`, `ink`, `vintage`, or `dot` |
+| **B** | A full color block per cell | `--dot-mode 1` switches to colored dots |
+| **C** | Two vertical color samples per cell using `▀` | Full-color imagery with more vertical detail |
+| **D** | A colored 2×4 Braille dot pattern per cell | `--threshold 0–255` adjusts dot density |
 
-> **C · Half-block HD**
-> `▀` packs two pixels per cell. double vertical resolution. the sharpest full-color option.
+`contour` selects directional strokes at sharp edges. In A and B dot modes, `--threshold` also controls how many dots appear. D uses ordered Bayer dithering by default.
 
-> **D · Braille dot matrix**
-> `⠿` encodes 2×4 dots per character. 8× the dot density of single-char. pick a dither mode — ordered (fast, Bayer 4×4) or Floyd-Steinberg (smoother, slower).
+B and C default to 24-bit color. Choose `--palette 216 --dither atkinson` to dither a reduced RGB palette. Dot modes also accept `ordered`, `floyd-steinberg`, `atkinson`, and `none`. Error diffusion takes more CPU than ordered dithering.
 
-<br>
+### Export
 
-### character styles (mode A)
+Choose **导出…** (export) in the desktop app or provide `--export PATH` on the command line. `--rows` sets the target number of character rows from 1 to 500. The default is 120. The export fits the source aspect ratio within a landscape or portrait 4K frame.
 
-| style | chars | vibe |
-|---:|:---|:---|
-| `classic` | ` .:-=+*#%@` | smooth 10-level gradient |
-| `minimal` | `./\|*` | stark, high-contrast |
-| `matrix` | `01` | cyberpunk code rain |
-| `ink` | `丶丿丨乀` | textured brush strokes |
-| `vintage` | `@%#*+=-:. ` | old-school line printer |
-| `dot` | `*` | binary dot matrix, threshold gated |
+- **MP4 and AVI** export the whole clip. The FPS cap samples the source timeline, including individual GIF frame delays. FFmpeg encodes MP4 as H.264 and includes the source audio when available. Without FFmpeg, OpenCV can export silent MP4 or AVI.
+- **PNG, TXT, and HTML** export the first frame. PNG rasterizes the art, TXT stores the characters, and HTML preserves foreground and background colors.
+- Canceling an export discards the incomplete file. A completed export replaces the chosen destination.
 
-<br>
+Terminal sharpness depends on the cell count and font. Use Windows Terminal for Unicode and true color on Windows. For more detail in a saved result, increase the export row count. Playback audio uses `ffplay` when available, with FFmpeg and pygame as a fallback.
 
-### dot matrix
-
-mode A & B. adjustable brightness cutoff — above → `*`, below → blank. lower threshold = denser dots. no dithering, just yes/no per pixel.
-
-<br>
-
-### cli flags
-
-```
---mode A/B/C/D     --style classic/minimal/matrix/ink/vintage/dot
---dot-mode 0/1     --threshold 0-255    --dither ordered/floyd-steinberg/none
---fps N            --loop 0/1           --cols N
-```
-
-<br>
-
-### export
-
-play once in the GUI (frames cache in background) → hit **Save**. character height is adjustable (50–500, default 200). multi-threaded render, H.264 encoding, auto audio mux if ffmpeg is on PATH.
-
-<br>
-
-### a note on quality
-
-Terminal playback is limited by the cmd window size — you can't fit thousands of characters on screen. This hits **mode A** the hardest: at ~100×30 characters, the grayscale gradient can feel blocky compared to what you'd expect.
-
-If you want the real deal, **save it as a video and watch that instead**. The exported MP4 isn't constrained by your terminal — it encodes every character pixel at full resolution. Character height defaults to 200, and the result is significantly sharper than what you'd see in the terminal.
-
-On render speed: **mode A is fast** (NumPy vectorized, frame-by-frame is near-instant). **Modes B and C are slower** — they parse ANSI per-pixel and render colored glyphs. This is normal. Plan accordingly for longer videos.
-
-### trouble?
-
-- **cmd.exe garbled** → use Windows Terminal
-- **video overflows** → `--console-play` auto-fits, or make the terminal bigger
-- **export has no sound** → install ffmpeg
-- **dots too sparse** → lower threshold, try 80-100
-
-<br>
-
-### layout
-
-```
-src/
-├── main.py                    # entry: gui / cli / console-play
-├── core/
-│   ├── char_mapper.py         # pixel → ansi (A/B/C + styles)
-│   ├── media_decoder.py       # video → numpy frames
-│   ├── terminal_renderer.py   # timing, output, audio
-│   └── file_saver.py          # mp4 / txt / html export
-├── gui/
-│   └── main_window.py         # tkinter panel
-└── utils/
-    ├── ansi_to_html.py        # ansi → css
-    └── terminal_utils.py      # cursor, size, clear
-```
-
-<br>
-
-### built with
-
-<p align="center">
-  <img alt="Python" src="https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white">
-  <img alt="OpenCV" src="https://img.shields.io/badge/OpenCV-5C3EE8?style=flat-square&logo=opencv&logoColor=white">
-  <img alt="NumPy" src="https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white">
-  <img alt="Pillow" src="https://img.shields.io/badge/Pillow-181717?style=flat-square&logo=pillow&logoColor=white">
-  <img alt="Pygame" src="https://img.shields.io/badge/Pygame-00AA00?style=flat-square&logo=pygame&logoColor=white">
-  <img alt="tkinter" src="https://img.shields.io/badge/tkinter-3776AB?style=flat-square&logo=python&logoColor=white">
-  <img alt="Colorama" src="https://img.shields.io/badge/Colorama-3776AB?style=flat-square&logo=python&logoColor=white">
-</p>
-
-<br>
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the module map, tests, and build instructions.

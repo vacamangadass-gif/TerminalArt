@@ -34,139 +34,56 @@
 
 <br>
 
-### 干嘛的
+## TerminalArt 1.0
 
-给它视频或图片，它在终端里用字符画出来，还能动。
+把视频、GIF 和图片转换成字符画，在终端里播放。桌面界面可以查看任意一帧，并即时预览渲染参数的变化。
 
-- **4 种渲染** — ASCII 灰度 · ANSI 真彩 · 半块高清 · 盲文点阵超分辨率
-- **6 种字符风格** — 经典渐变、极简线条、数字矩阵、书法笔触、复古打印、点阵
-- **点阵模式** — `*` 二值化阈值，方案 A/B 都有
-- **盲文超分辨率** — 一个字符 8 个点，比单字符精细 4 倍
-- **有序抖动** — Bayer 4×4 或 Floyd-Steinberg，半色调平滑过渡
-- **独立终端** — 弹新窗口，自动适配视频比例
-- **音频同步** — ffmpeg 提取音轨，循环时音频跟着走
-- **导出 MP4** — H.264 编码，可调字符高度，多线程渲染
+### 安装和启动
 
-<br>
-
-### 安装
+需要 Python 3.12+ 和 uv。如需 H.264 导出和音频，把 FFmpeg 加入 `PATH`。随 FFmpeg 提供的 `ffprobe` 用于读取音视频的时间信息。
 
 ```bash
-git clone https://github.com/Atnagnohil/TerminalArt.git && cd TerminalArt
+git clone https://github.com/Atnagnohil/TerminalArt.git
+cd TerminalArt
 uv sync
+uv run python -m main
 ```
 
-Python 3.12+，ffmpeg 可选（导出带音频才需要）。
-
-<br>
-
-### 跑起来
+打开文件并选择渲染方式。点**播放**打开黑底播放窗。Windows 上点**终端**可在独立终端播放。在主界面拖动**预览位置**可以查看不同帧。
 
 ```bash
-uv run python -m main                        # GUI
-uv run python -m main video.mp4              # 命令行直接播
-uv run python -m main --console-play video.mp4 --mode C   # 新终端自动适配
+uv run python -m main --gui demo_A.gif
+uv run python -m main --player demo_C.gif --mode A --style contour
+uv run python -m main demo_A.gif --mode A --style contour --loop 0
+uv run python -m main demo_C.gif --mode D --dither ordered --threshold 110
+uv run python -m main demo_A.gif --mode C --export art.mp4 --rows 100 --fps 30
 ```
 
-<br>
+播放窗会居中显示画面，并随窗口缩放重新排版。**适应**保留整帧，**铺满**等比裁边。用**字格**调整字符大小，用**字距**和**行距**添加像素间隔。按 `F11` 或双击画面进入全屏，按 `Esc` 退出全屏或关闭窗口。
 
-### 四种方案
+`--console-play` 在当前终端播放，`--cols` 限制终端字符列数。`--loop 0` 播放一次，`--no-audio` 静音。
 
-> **A · ASCII**
-> 灰度映射到字符密度。6 种风格可选，GUI 下拉或 `--style`。
+### 四种渲染方式
 
-> **B · ANSI 彩色**
-> 每个像素一个彩色 `█`。24 位色，最接近原画面。
+| 方案 | 显示效果 | 参数 |
+|:---|:---|:---|
+| **A** | 用 ASCII 字符密度表现明暗 | `--style classic`、`contour`、`minimal`、`matrix`、`ink`、`vintage` 或 `dot` |
+| **B** | 每格一个彩色整块 `█` | `--dot-mode 1` 切换为彩色点阵 |
+| **C** | 用 `▀` 在每格放两个上下排列的色块 | 适合保留全彩画面的纵向细节 |
+| **D** | 每格一个 2×4 的彩色盲文点阵 | `--threshold 0–255` 调节点的疏密 |
 
-> **C · 半块高清**
-> `▀` 一个字符塞两个像素。纵向分辨率翻倍。好终端上最清晰的彩色方案。
+`contour` 在边缘选用有方向的笔画。A 和 B 的点阵也能用 `--threshold` 调整密度。D 默认使用 Bayer 有序抖动。
 
-> **D · 盲文点阵**
-> `⠿` 每个字符编码 2×4 个点。点密度是单字符的 8 倍。可选有序抖动（Bayer 4×4，快）或 Floyd-Steinberg（更平滑，较慢）。
+B 和 C 默认使用 24 位真彩色。用 `--palette 216 --dither atkinson` 可以生成 216 色的抖动效果。点阵也支持 `ordered`、`floyd-steinberg`、`atkinson` 和 `none`。误差扩散比有序抖动更耗 CPU。
 
-<br>
+### 导出
 
-### 方案 A 字符风格
+在桌面界面点击**导出**，或在命令行指定 `--export PATH`。`--rows` 设置目标字符行数，可选 1–500，默认 120。导出保持源画面的比例，尺寸控制在横向或竖向的 4K 范围内。
 
-| 风格 | 字符集 | 感觉 |
-|---:|:---|:---|
-| `classic` | ` .:-=+*#%@` | 10 级渐变，细腻 |
-| `minimal` | `./\|*` | 高对比，轮廓硬 |
-| `matrix` | `01` | 赛博朋克代码雨 |
-| `ink` | `丶丿丨乀` | 水墨笔触，粗糙有质感 |
-| `vintage` | `@%#*+=-:. ` | 老式打印机味 |
-| `dot` | `*` | 二值点阵，阈值控制疏密 |
+- **MP4 和 AVI** 导出完整视频。帧率上限按源时间轴采样，GIF 逐帧使用原始延时。FFmpeg 用 H.264 编码 MP4，并合入可用的源音轨。缺少 FFmpeg 时，可由 OpenCV 导出静音 MP4 或 AVI。
+- **PNG、TXT 和 HTML** 导出首帧。PNG 保存字符画图像，TXT 保存纯字符，HTML 保留前景和背景颜色。
+- 取消导出会清理未完成的文件。导出成功后才替换目标文件。
 
-<br>
+终端效果取决于可用的字符格和字体。Windows 上建议使用 Windows Terminal 显示 Unicode 和真彩色。需要更多细节时，可以提高导出的字符行数。播放音频优先使用 `ffplay`，缺少时可通过 FFmpeg 和 pygame 播放。
 
-### 点阵模式
-
-方案 A 和 B 都有。设亮度阈值——高于阈值打 `*`，低于留空。阈值越低点越密。没有抖动，粗暴二分，反而好看。
-
-<br>
-
-### 命令行参数
-
-```
---mode A/B/C/D     --style classic/minimal/matrix/ink/vintage/dot
---dot-mode 0/1     --threshold 0-255    --dither ordered/floyd-steinberg/none
---fps N            --loop 0/1           --cols N
-```
-
-<br>
-
-### 导出视频
-
-先在 GUI 播一次（后台自动缓存渲染帧），点**保存为视频**。字符高度可调（50–500，默认 200）。多线程渲染，H.264 编码，有 ffmpeg 自动合音轨。
-
-<br>
-
-### 画质说明
-
-终端播放受限于 cmd 窗口大小，一屏塞不下太多字符。**方案 A** 受影响最大——在 ~100×30 的字符网格上，灰度渐变会显得颗粒感重。
-
-想要真正细腻的效果，**保存成视频再看**。导出的 MP4 不受终端尺寸限制，字符独立编码，高度默认 200，清晰度远超终端实时播放。
-
-渲染速度上：**方案 A 很快**（NumPy 向量化，逐帧几乎瞬间完成）。**方案 B 和 C 比较慢**——逐像素解析 ANSI 再渲染彩色字形，这是正常的。视频较长的话心里有个数。
-
-### 碰到问题？
-
-- **cmd.exe 乱码** → 换 Windows Terminal
-- **画面跑出终端** → `--console-play` 自动适配，或把终端拉大
-- **导出没声音** → 装 ffmpeg
-- **点太稀** → 阈值调低，试试 80-100
-
-<br>
-
-### 代码结构
-
-```
-src/
-├── main.py                    # 入口：gui / cli / 新终端
-├── core/
-│   ├── char_mapper.py         # 像素 → ansi（A/B/C + 风格）
-│   ├── media_decoder.py       # 视频解码 → numpy
-│   ├── terminal_renderer.py   # 帧率、输出、音频
-│   └── file_saver.py          # mp4 / txt / html 导出
-├── gui/
-│   └── main_window.py         # tkinter 面板
-└── utils/
-    ├── ansi_to_html.py        # ansi → css
-    └── terminal_utils.py      # 光标、尺寸、清屏
-```
-
-<br>
-
-### 技术栈
-
-<p align="center">
-  <img alt="Python" src="https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white">
-  <img alt="OpenCV" src="https://img.shields.io/badge/OpenCV-5C3EE8?style=flat-square&logo=opencv&logoColor=white">
-  <img alt="NumPy" src="https://img.shields.io/badge/NumPy-013243?style=flat-square&logo=numpy&logoColor=white">
-  <img alt="Pillow" src="https://img.shields.io/badge/Pillow-181717?style=flat-square&logo=pillow&logoColor=white">
-  <img alt="Pygame" src="https://img.shields.io/badge/Pygame-00AA00?style=flat-square&logo=pygame&logoColor=white">
-  <img alt="tkinter" src="https://img.shields.io/badge/tkinter-3776AB?style=flat-square&logo=python&logoColor=white">
-  <img alt="Colorama" src="https://img.shields.io/badge/Colorama-3776AB?style=flat-square&logo=python&logoColor=white">
-</p>
-
-<br>
+模块分工、测试和打包步骤见 [贡献指南](CONTRIBUTING_CN.md)。

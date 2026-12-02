@@ -1,145 +1,151 @@
-"""TerminalArt —— 终端字符画播放器
+"""TerminalArt command-line and desktop entry point."""
 
-启动方式:
-  1. 双击 exe / python main.py → GUI 模式
-  2. 拖拽文件到 exe / python main.py <file> → CLI 快速播放
-  3. python main.py --console-play <file> [options] → 新终端窗口播放
-"""
-import sys
+import argparse
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import math
 import os
-import subprocess
+import sys
+from threading import Event, Thread
+
+from core.char_mapper import CHAR_SETS, RenderOptions
+from core.dithering import DITHER_MODES, PALETTES
+from core.file_saver import DEFAULT_EXPORT_ROWS, export_media
 from core.media_decoder import MediaDecoder
-from core.char_mapper import create_mapper
 from core.terminal_renderer import TerminalRenderer
-from utils.terminal_utils import get_terminal_size, clear_screen
+
+
+def _play(file_path: str, settings: RenderOptions, fps_limit: float, loop: bool | None,
+          columns: int, audio: bool, stop_event: Event | None = None):
+    with MediaDecoder(file_path) as decoder:
+        renderer = TerminalRenderer(decoder.output_fps(fps_limit), stop_event=stop_event)
+        renderer.play(decoder, settings, columns,
+                      renderer.interactive if loop is None else loop,
+                      audio_enabled=audio and renderer.interactive)
 
 
 def quick_play(file_path: str, mode: str = "A", width: int = 120):
-    """CLI 快速播放"""
-    decoder = MediaDecoder(file_path)
-    fps = decoder.get_fps()
-    raw_frames = decoder.read_all_frames()
-    if not raw_frames:
-        decoder.release()
-        print("错误: 无法从文件中解码任何帧")
-        return
-    audio_path = decoder.extract_audio()
-    decoder.release()
-
-    term_cols, term_lines = get_terminal_size()
-    w = min(width, term_cols - 1)
-    h = term_lines - 1
-
-    mapper = create_mapper(mode, w, max_lines=h)
-    frames = [mapper.frame_to_str(f) for f in raw_frames]
-
-    print(f"TerminalArt - {file_path}")
-    print(f"Frames: {len(frames)} | FPS: {fps:.1f} | Mode: {mode}")
-    print(f"Audio: {'ON' if audio_path else 'OFF'}")
-    input("按 Enter 开始播放...")
-
-    renderer = TerminalRenderer(fps=fps, audio_path=audio_path)
-    try:
-        renderer.render_loop(frames, loop=True)
-    except KeyboardInterrupt:
-        renderer.stop()
-    finally:
-        print("\n播放结束")
+    _play(file_path, RenderOptions(mode), 30.0, None, width, True)
 
 
 def console_play(file_path: str, mode: str = "A", style: str = "classic",
-                 dot_mode: bool = False, threshold: int = 128,
-                 fps_limit: float = 30.0, loop: bool = True,
-                 cols: int | None = None, dither: str = "ordered"):
-    """在新终端窗口中以最佳尺寸播放，保证不溢出"""
-    decoder = MediaDecoder(file_path)
-    fps = min(decoder.get_fps(), fps_limit)
-    raw_frames = decoder.read_all_frames()
-    if not raw_frames:
-        decoder.release()
-        print("错误: 无法从文件中解码任何帧")
-        return
-    audio_path = decoder.extract_audio()
-    vh, vw = raw_frames[0].shape[:2]
-    decoder.release()
-
-    # ── 1. 确定视频播放尺寸 (保持宽高比) ──
-    target_cols = cols if cols is not None else 120
-    target_lines = max(1, target_cols * vh // vw // 2)
-
-    # 限制高度，防止普通字号下超出物理屏幕底部
-    if target_lines > 50:
-        target_lines = 50
-        target_cols = max(40, target_lines * 2 * vw // vh)
-
-    # ── 2. 设置终端窗口大小 ──
-    try:
-        os.system(f"mode con cols={target_cols} lines={target_lines + 2}")
-    except Exception:
-        pass
-
-    mapper = create_mapper(mode, target_cols, max_lines=target_lines,
-                           style=style, dot_mode=dot_mode,
-                           threshold=threshold, dither=dither)
-    frames = [mapper.frame_to_str(f) for f in raw_frames]
-
-    print(f"TerminalArt - {file_path}")
-    print(f"Resolution: {target_cols}x{target_lines} | FPS: {fps:.1f} | Mode: {mode}")
-    print(f"Audio: {'ON' if audio_path else 'OFF'}")
-    input("按 Enter 开始播放...")
-
-    # 清屏以擦除残留提示信息
-    clear_screen()
-
-    renderer = TerminalRenderer(fps=fps, audio_path=audio_path)
-    try:
-        renderer.render_loop(frames, loop=loop)
-    except KeyboardInterrupt:
-        renderer.stop()
-    finally:
-        print("\n播放结束")
+                 dot_mode: bool = False, threshold: int = 128, fps_limit: float = 30.0,
+                 loop: bool = True, cols: int | None = None, dither: str | None = None):
+    options = RenderOptions(mode, style, dot_mode, threshold, dither)
+    _play(file_path, options, fps_limit, loop, cols if cols is not None else 120, True)
 
 
-def main():
-    import argparse
-    parser = argparse.ArgumentParser(
-        description="TerminalArt —— 终端字符画播放器 / Terminal ASCII Art Video Player"
-    )
-    parser.add_argument("file_path", nargs="?", help="要播放的多媒体文件路径 (视频/图片/GIF)")
-    parser.add_argument("--console-play", action="store_true", help="在新终端窗口中以最佳尺寸播放")
-    parser.add_argument("--mode", choices=["A", "B", "C", "D"], default="A", help="字符画映射方案: A (ASCII黑白), B (ANSI彩色), C (半块高清), D (盲文点阵高清)")
-    parser.add_argument("--style", default="classic", help="方案 A 的字符风格")
-    parser.add_argument("--dot-mode", type=int, choices=[0, 1], default=0, help="方案 B 的点阵模式 (0: 禁用, 1: 启用)")
-    parser.add_argument("--threshold", type=int, default=128, help="点阵二值化阈值 (0-255)")
-    parser.add_argument("--dither", choices=["ordered", "floyd-steinberg", "none"], default="ordered", help="方案 D 的抖动算法 (ordered: 有序抖动, floyd-steinberg: 误差扩散, none: 无抖动/硬阈值)")
-    parser.add_argument("--fps", type=float, default=30.0, dest="fps_limit", help="播放帧率上限")
-    parser.add_argument("--loop", type=int, choices=[0, 1], default=1, help="是否循环播放 (0: 否, 1: 是)")
-    parser.add_argument("--cols", type=int, help="终端播放的字符宽度")
-    parser.add_argument("--gui", action="store_true", help="强制启动图形界面模式")
+def _positive_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("必须是有限的正数")
+    return number
 
-    args = parser.parse_args()
 
-    if args.gui or (not args.file_path and not args.console_play):
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("必须是正整数")
+    return number
+
+
+def _watch_parent() -> Event:
+    stopped = Event()
+    descriptor = sys.stdin.fileno()
+
+    def watch():
+        try:
+            os.read(descriptor, 1)
+        except OSError:
+            pass
+        finally:
+            stopped.set()
+
+    Thread(target=watch, daemon=True, name="terminalart-parent").start()
+    return stopped
+
+
+@contextmanager
+def _console_output(reopen: bool):
+    if reopen and sys.platform == "win32":
+        try:
+            console = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+        except OSError:
+            pass
+        else:
+            # A parent launched from an IDE can give the child redirected
+            # standard handles even when Windows creates a new console.
+            with console, redirect_stdout(console), redirect_stderr(console):
+                yield
+            return
+    yield
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="TerminalArt 终端字符画播放器")
+    parser.add_argument("file_path", nargs="?", help="视频、图片或 GIF 文件")
+    parser.add_argument("--gui", action="store_true", help="打开桌面界面")
+    parser.add_argument("--player", action="store_true", help="在内置黑底窗口中播放")
+    parser.add_argument("--console-play", action="store_true", help="在当前终端中适配尺寸播放")
+    parser.add_argument("--mode", choices=("A", "B", "C", "D"), default="A",
+                        help="A ASCII，B 全块彩色，C 半块彩色，D 盲文点阵")
+    parser.add_argument("--style", choices=tuple(CHAR_SETS), default="classic", help="ASCII 风格")
+    parser.add_argument("--dot-mode", type=int, choices=(0, 1), default=0, help="B 模式用彩色点阵")
+    parser.add_argument("--threshold", type=int, default=128, help="点阵亮度阈值 0–255")
+    parser.add_argument("--dither", choices=DITHER_MODES, help="点阵或 216 色调色板的抖动算法")
+    parser.add_argument("--palette", choices=PALETTES, default="truecolor", help="B/C 色彩模式")
+    parser.add_argument("--fps", type=_positive_float, default=30.0, help="播放与导出的帧率上限")
+    parser.add_argument("--loop", type=int, choices=(0, 1), help="是否循环，窗口和交互终端默认循环")
+    parser.add_argument("--cols", type=_positive_int, default=120, help="终端播放字符列数上限")
+    parser.add_argument("--no-audio", action="store_true", help="播放时静音")
+    parser.add_argument("--export", metavar="PATH", help="导出 MP4、AVI、PNG、TXT 或 HTML")
+    parser.add_argument("--rows", type=_positive_int, default=DEFAULT_EXPORT_ROWS, help="导出字符行数")
+    parser.add_argument("--stop-on-parent-close", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+
+    if (args.console_play or args.player or args.export) and not args.file_path:
+        parser.error("请指定源文件")
+    if args.player and (args.gui or args.console_play or args.export):
+        parser.error("--player 请单独使用，可搭配渲染和播放参数")
+    if args.export and args.gui:
+        parser.error("--export 和 --gui 请选择其一")
+    if not 0 <= args.threshold <= 255:
+        parser.error("--threshold 必须介于 0 和 255 之间")
+    if args.rows > 500:
+        parser.error("--rows 必须介于 1 和 500 之间")
+
+    options = RenderOptions(args.mode, args.style, bool(args.dot_mode), args.threshold,
+                            args.dither, args.palette)
+    if args.player:
+        from gui.player_window import PlayerWindow
+
+        stopped = _watch_parent() if args.stop_on_parent_close else None
+        return PlayerWindow(args.file_path, options, fps_limit=args.fps, loop=args.loop != 0,
+                            audio_enabled=not args.no_audio, parent_stop=stopped).run()
+    if args.gui or not args.file_path:
         from gui.main_window import TerminalArtGUI
-        app = TerminalArtGUI()
-        app.run()
-    elif args.console_play:
-        if not args.file_path:
-            parser.error("使用 --console-play 时必须指定文件路径 (file_path)")
-        console_play(
-            file_path=args.file_path,
-            mode=args.mode,
-            style=args.style,
-            dot_mode=(args.dot_mode == 1),
-            threshold=args.threshold,
-            fps_limit=args.fps_limit,
-            loop=(args.loop == 1),
-            cols=args.cols,
-            dither=args.dither
-        )
-    else:
-        quick_play(args.file_path, mode=args.mode)
+
+        TerminalArtGUI(args.file_path).run()
+        return 0
+
+    with _console_output(args.stop_on_parent_close):
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        try:
+            if args.export:
+                path = export_media(args.file_path, args.export, options, rows=args.rows,
+                                    fps_limit=args.fps)
+                print(path)
+            else:
+                stopped = _watch_parent() if args.stop_on_parent_close else None
+                _play(args.file_path, options, args.fps, args.loop, args.cols, not args.no_audio,
+                      stopped)
+        except KeyboardInterrupt:
+            return 130
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"TerminalArt: {error}", file=sys.stderr)
+            return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

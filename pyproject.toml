@@ -1,6 +1,6 @@
 [project]
 name = "terminalart"
-version = "0.1.0"
+version = "1.0.0"
 description = "终端字符画播放器 - 将视频/图片转换为字符画在终端实时播放"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -15,6 +15,9 @@ dependencies = [
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["main"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,145 +1,249 @@
-"""媒体解码模块 —— 视频/图片 → numpy 帧序列"""
-import cv2
-import numpy as np
+"""Stream RGB frames and presentation times from a local media file."""
+
+from collections.abc import Callable
+from functools import cached_property
+import math
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
-import os
+from threading import Event
+import time
+
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
+
+from core.timing import TimedFrame
+from core.video_probe import VideoTiming, probe_video_timing
+
+VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm", ".m4v")
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp")
+
+
+def _to_rgb(image: Image.Image) -> np.ndarray:
+    if "A" in image.getbands() or "transparency" in image.info:
+        rgba = image.convert("RGBA")
+        black = Image.new("RGB", rgba.size)
+        black.paste(rgba, mask=rgba.getchannel("A"))
+        return np.asarray(black)
+    return np.asarray(image.convert("RGB"))
 
 
 class MediaDecoder:
-    """解码视频/图片/GIF，返回原始帧序列"""
+    def __init__(self, file_path: str | Path):
+        self.file_path = Path(file_path).resolve()
+        if not self.file_path.is_file():
+            raise FileNotFoundError(f"文件不存在 {self.file_path}")
 
-    def __init__(self, file_path: str):
-        self.file_path = Path(file_path)
-        if not self.file_path.exists():
-            raise FileNotFoundError(f"文件不存在: {file_path}")
-
-        ext = self.file_path.suffix.lower()
-        self._type: str
+        self._capture: cv2.VideoCapture | None = None
+        self._image: Image.Image | None = None
+        self._index = 0
         self._audio_path: str | None = None
-
-        if ext in (".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv"):
+        suffix = self.file_path.suffix.lower()
+        if suffix in VIDEO_EXTENSIONS:
             self._type = "video"
-            self._cap = cv2.VideoCapture(str(file_path))
-            if not self._cap.isOpened():
-                raise ValueError(f"无法打开视频: {file_path}")
-        elif ext == ".gif":
-            self._type = "gif"
-            from PIL import Image
-            self._gif = Image.open(str(file_path))
-            self._gif_frames: list[np.ndarray] = []
-            self._load_gif_frames()
-            self._gif_idx = 0
-        elif ext in (".jpg", ".jpeg", ".png", ".bmp"):
-            self._type = "image"
-            bgr = cv2.imread(str(file_path))
-            if bgr is None:
-                raise ValueError(f"无法读取图片: {file_path}")
-            self._img = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            self._open_video()
+        elif suffix in IMAGE_EXTENSIONS:
+            self._image = Image.open(self.file_path)
+            self._type = "gif" if getattr(self._image, "is_animated", False) else "image"
         else:
-            raise ValueError(f"不支持的文件格式: {ext}")
+            raise ValueError(f"不支持的文件格式 {suffix}")
 
-    def _load_gif_frames(self):
-        try:
-            while True:
-                frame = self._gif.copy().convert("RGB")
-                self._gif_frames.append(np.array(frame))
-                self._gif.seek(self._gif.tell() + 1)
-        except EOFError:
-            pass
-        self._gif.seek(0)
+    def _open_video(self):
+        self._capture = cv2.VideoCapture(str(self.file_path))
+        if not self._capture.isOpened():
+            self._capture.release()
+            raise ValueError(f"无法打开视频 {self.file_path}")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.release()
 
     @property
     def media_type(self) -> str:
         return self._type
 
     def get_fps(self) -> float:
-        if self._type == "video":
-            fps = self._cap.get(cv2.CAP_PROP_FPS)
-            return fps if fps > 0 else 30.0
-        elif self._type == "gif":
-            return 10.0
-        return 30.0
+        if self._capture is not None:
+            fps = self._capture.get(cv2.CAP_PROP_FPS)
+            return fps if math.isfinite(fps) and fps > 0 else 30.0
+        return 10.0 if self._type == "gif" else 30.0
 
     def get_total_frames(self) -> int:
-        if self._type == "video":
-            return int(self._cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        elif self._type == "gif":
-            return len(self._gif_frames)
-        return 1
+        if self._capture is not None:
+            count = self._capture.get(cv2.CAP_PROP_FRAME_COUNT)
+            return int(count) if math.isfinite(count) and count > 0 else 0
+        return self._image.n_frames if self._type == "gif" else 1
+
+    def count_frames(self, stop: Callable[[], bool]) -> int | None:
+        if self._capture is None:
+            return self.get_total_frames()
+        count = self._video_timing.frame_count
+        if count is not None:
+            return count
+
+        # Containers without a frame index can expose a duration-based estimate.
+        # Grabbing frames verifies the count without retaining any pixel buffers.
+        self.reset()
+        count = 0
+        while not stop():
+            if not self._capture.grab():
+                return count
+            count += 1
+        return None
+
+    def output_fps(self, limit: float) -> float:
+        if self._type == "gif" or self._video_timing.variable_rate:
+            return limit
+        return min(self.get_fps(), limit)
+
+    @cached_property
+    def _video_timing(self) -> VideoTiming:
+        return probe_video_timing(self.file_path) if self._type == "video" else VideoTiming()
+
+    @property
+    def container_start(self) -> float:
+        return self._video_timing.container_start
+
+    def duration_estimate(self) -> float | None:
+        if self._type == "gif":
+            return None
+        timing = self._video_timing
+        if timing.end is not None:
+            return timing.end
+        count = self.get_total_frames()
+        return timing.start + count / self.get_fps() if count else None
+
+    def _read_image(self) -> tuple[np.ndarray, float] | None:
+        if self._type == "image" and self._index > 0:
+            return None
+        try:
+            self._image.seek(self._index)
+        except EOFError:
+            return None
+        self._index += 1
+        if self._type == "gif":
+            pixels = _to_rgb(self._image)
+            delay_ms = self._image.info.get("duration", 100) or 100
+            return pixels, delay_ms / 1000
+        return _to_rgb(ImageOps.exif_transpose(self._image)), 1 / self.get_fps()
 
     def read_frame(self) -> np.ndarray | None:
-        """逐帧读取，返回 RGB numpy array，EOF 返回 None"""
-        if self._type == "video":
-            ret, frame = self._cap.read()
-            if not ret:
-                return None
-            return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        elif self._type == "gif":
-            if self._gif_idx >= len(self._gif_frames):
-                return None
-            frame = self._gif_frames[self._gif_idx]
-            self._gif_idx += 1
-            return frame.copy()
+        if self._capture is not None:
+            ok, bgr = self._capture.read()
+            return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) if ok else None
+        frame = self._read_image()
+        return frame[0] if frame is not None else None
+
+    def iter_frames(self):
+        if self._capture is not None:
+            yield from self._iter_video()
+            return
+
+        timestamp = 0.0
+        while (frame := self._read_image()) is not None:
+            pixels, duration = frame
+            yield TimedFrame(pixels, timestamp, duration)
+            timestamp += duration
+
+    def _iter_video(self):
+        interval = 1 / self.get_fps()
+        timing = self._video_timing
+        last_time = timing.start
+        last_bgr = None
+        origin = None
+        while True:
+            ok, bgr = self._capture.read()
+            if not ok:
+                break
+            pts = self._capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            if origin is None:
+                origin = pts if math.isfinite(pts) else 0.0
+                if timing.start > 1e-7:
+                    # The input audio may start before the first picture. Keep
+                    # those seconds on the same timeline as the audio muxer.
+                    yield TimedFrame(np.zeros_like(bgr), 0.0, timing.start)
+            timestamp = pts - origin + timing.start
+            if last_bgr is not None:
+                if not math.isfinite(timestamp) or timestamp <= last_time:
+                    timestamp = last_time + interval
+                yield TimedFrame(cv2.cvtColor(last_bgr, cv2.COLOR_BGR2RGB),
+                                 last_time, timestamp - last_time)
+                last_time = timestamp
+            last_bgr = bgr
+        if last_bgr is not None:
+            if timing.end is not None:
+                remaining = timing.end - last_time
+                if remaining > 1e-7:
+                    interval = remaining
+            yield TimedFrame(cv2.cvtColor(last_bgr, cv2.COLOR_BGR2RGB), last_time, interval)
+
+    def seek_frame(self, index: int):
+        if self._capture is not None:
+            if not self._capture.set(cv2.CAP_PROP_POS_FRAMES, index):
+                if index != 0:
+                    raise ValueError("无法跳转到预览帧")
+                self._capture.release()
+                self._open_video()
         else:
-            if self._img is None:
-                return None
-            img = self._img
-            self._img = None
-            return img.copy()
-
-    def read_all_frames(self) -> list[np.ndarray]:
-        """预加载所有帧到内存"""
-        frames = []
-        if self._type == "video":
-            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            while True:
-                ret, frame = self._cap.read()
-                if not ret:
-                    break
-                frames.append(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        elif self._type == "gif":
-            frames = [f.copy() for f in self._gif_frames]
-        else:
-            frames = [self._img.copy()]
-        return frames
-
-    def extract_audio(self) -> str | None:
-        """提取视频音轨为临时 WAV 文件，返回路径；失败返回 None"""
-        if self._type != "video":
-            return None
-        if self._audio_path:
-            return self._audio_path
-
-        try:
-            tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            tmp.close()
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", str(self.file_path),
-                 "-vn", "-acodec", "pcm_s16le", "-ar", "44100", "-ac", "2",
-                 tmp.name],
-                capture_output=True,
-                timeout=30,
-            )
-            if os.path.getsize(tmp.name) > 0:
-                self._audio_path = tmp.name
-                return self._audio_path
-            os.unlink(tmp.name)
-            return None
-        except Exception:
-            return None
+            self._index = index
 
     def reset(self):
-        """重置读取位置到开头"""
-        if self._type == "video":
-            self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-        elif self._type == "gif":
-            self._gif_idx = 0
-        else:
-            bgr = cv2.imread(str(self.file_path))
-            self._img = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        self.seek_frame(0)
+
+    def read_all_frames(self) -> list[np.ndarray]:
+        self.reset()
+        frames = []
+        while (pixels := self.read_frame()) is not None:
+            frames.append(pixels)
+        return frames
+
+    def extract_audio(self, directory: str | Path | None = None, *,
+                      stop: Event | None = None) -> str | None:
+        ffmpeg = shutil.which("ffmpeg")
+        if self._type != "video" or not ffmpeg or (stop is not None and stop.is_set()):
+            return None
+        if self._audio_path and Path(self._audio_path).is_file():
+            return self._audio_path
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", dir=directory, delete=False) as temp:
+            path = Path(temp.name)
+        try:
+            with subprocess.Popen(
+                [ffmpeg, "-nostdin", "-y", "-v", "error", "-i", str(self.file_path),
+                 "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_s16le",
+                 "-ar", "44100", "-ac", "2", str(path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ) as process:
+                deadline = time.monotonic() + 30
+                try:
+                    while process.poll() is None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or (stop is not None and stop.is_set()):
+                            return None
+                        try:
+                            process.wait(timeout=remaining if stop is None else min(remaining, 0.1))
+                        except subprocess.TimeoutExpired:
+                            continue
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+            if process.returncode == 0 and path.stat().st_size > 0:
+                self._audio_path = str(path)
+                return self._audio_path
+        except OSError:
+            pass
+        finally:
+            if self._audio_path != str(path):
+                path.unlink(missing_ok=True)
+        return None
 
     def release(self):
-        if self._type == "video":
-            self._cap.release()
+        if self._capture is not None:
+            self._capture.release()
+        if self._image is not None:
+            self._image.close()

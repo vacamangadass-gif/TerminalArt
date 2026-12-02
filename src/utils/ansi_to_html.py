@@ -1,97 +1,115 @@
-"""ANSI 转义码 → HTML CSS span 转换器"""
-import re
+"""HTML output and a compatibility adapter for saved ANSI frames."""
 
-_FG_RE = re.compile(r'\033\[38;2;(\d+);(\d+);(\d+)m')
-_BG_RE = re.compile(r'\033\[48;2;(\d+);(\d+);(\d+)m')
-_RESET_RE = re.compile(r'\033\[0m')
+from collections.abc import Iterable
+from html import escape
+import re
+from typing import TextIO
+
+import numpy as np
+
+from core.cell_frame import CellFrame, GridSize, RGB
+
+_SGR = re.compile(r"\x1b\[([\d;]*)m")
+_HTML_HEAD = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>TerminalArt</title>
+<style>
+  body { background: #000; color: #fff; }
+  pre { font-family: "Cascadia Mono", Consolas, monospace; line-height: 1.2; }
+  hr { border: 0; border-top: 1px solid #333; }
+</style></head><body>
+"""
+
+
+def strip_ansi(text: str) -> str:
+    return _SGR.sub("", text)
+
+
+def _ansi_runs(text: str):
+    foreground = background = None
+    offset = 0
+    for match in _SGR.finditer(text):
+        if match.start() > offset:
+            yield text[offset:match.start()], foreground, background
+        params = [int(value or 0) for value in match[1].split(";")]
+        index = 0
+        while index < len(params):
+            value = params[index]
+            if value in (38, 48) and params[index + 1:index + 2] == [2]:
+                channels = params[index + 2:index + 5]
+                if len(channels) == 3 and all(0 <= channel <= 255 for channel in channels):
+                    if value == 38:
+                        foreground = tuple(channels)
+                    else:
+                        background = tuple(channels)
+                index += 5
+                continue
+            if value in (0, 39):
+                foreground = None
+            if value in (0, 49):
+                background = None
+            index += 1
+        offset = match.end()
+    if offset < len(text):
+        yield text[offset:], foreground, background
+
+
+def ansi_to_cells(text: str, grid: GridSize | None = None) -> CellFrame:
+    if grid is None:
+        lines = strip_ansi(text).split("\n")
+        grid = GridSize(max(1, *(len(line) for line in lines)), len(lines))
+    glyphs = np.full((grid.rows, grid.columns), ord(" "), dtype=np.uint32)
+    fg = np.full((*glyphs.shape, 3), 255, dtype=np.uint8)
+    bg = np.zeros_like(fg)
+    row = column = 0
+    for run, front, back in _ansi_runs(text):
+        for index, line in enumerate(run.split("\n")):
+            if index:
+                row += 1
+                column = 0
+            if row >= grid.rows:
+                break
+            stop = min(grid.columns, column + len(line))
+            length = stop - column
+            if length > 0:
+                glyphs[row, column:stop] = [ord(character) for character in line[:length]]
+                if front is not None:
+                    fg[row, column:stop] = front
+                if back is not None:
+                    bg[row, column:stop] = back
+            column = stop
+    return CellFrame(grid, glyphs, fg, bg)
+
+
+def _span(text: str, fg: RGB | None, bg: RGB | None) -> str:
+    style = []
+    if fg is not None:
+        style.append(f"color:rgb{fg}")
+    if bg is not None:
+        style.append(f"background-color:rgb{bg}")
+    text = escape(text)
+    return f'<span style="{";".join(style)}">{text}</span>' if style else text
+
+
+def write_html(stream: TextIO, frames: Iterable[CellFrame | str]):
+    stream.write(_HTML_HEAD)
+    for index, frame in enumerate(frames):
+        if index:
+            stream.write("<hr>\n")
+        stream.write("<pre>")
+        if isinstance(frame, str):
+            stream.writelines(_span(*run) for run in _ansi_runs(frame))
+        else:
+            for row in range(frame.grid.rows):
+                if row:
+                    stream.write("\n")
+                stream.writelines(_span(*run) for run in frame.color_runs(row))
+        stream.write("</pre>\n")
+    stream.write("</body></html>\n")
 
 
 def ansi_to_html(ansi_text: str) -> str:
-    """将 ANSI 转义码文本转换为带 CSS 的 HTML"""
+    from io import StringIO
 
-    lines = ansi_text.split('\n')
-    html_lines = []
-
-    for line in lines:
-        html_line_parts = []
-        pos = 0
-        current_fg = None
-        current_bg = None
-
-        while pos < len(line):
-            fg_match = _FG_RE.search(line, pos)
-            bg_match = _BG_RE.search(line, pos)
-            reset_match = _RESET_RE.search(line, pos)
-
-            closest = None
-            closest_type = None
-            for m, t in [(fg_match, 'fg'), (bg_match, 'bg'), (reset_match, 'reset')]:
-                if m and (closest is None or m.start() < closest.start()):
-                    closest = m
-                    closest_type = t
-
-            if closest is None:
-                text = line[pos:]
-                if text:
-                    html_line_parts.append(
-                        _wrap_span(text, current_fg, current_bg))
-                break
-
-            if closest.start() > pos:
-                text = line[pos:closest.start()]
-                if text:
-                    html_line_parts.append(
-                        _wrap_span(text, current_fg, current_bg))
-
-            if closest_type == 'fg':
-                current_fg = (int(closest.group(1)),
-                              int(closest.group(2)),
-                              int(closest.group(3)))
-            elif closest_type == 'bg':
-                current_bg = (int(closest.group(1)),
-                              int(closest.group(2)),
-                              int(closest.group(3)))
-            elif closest_type == 'reset':
-                current_fg = None
-                current_bg = None
-
-            pos = closest.end()
-
-        html_lines.append("".join(html_line_parts))
-
-    body = "<br>".join(html_lines)
-    return f"""<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-  body {{
-    background: #000;
-    color: #fff;
-    font-family: "Cascadia Mono", "SF Mono", "Consolas", "Courier New", monospace;
-    font-size: 8px;
-    line-height: 1.0;
-    letter-spacing: 0;
-    white-space: pre;
-  }}
-</style>
-</head>
-<body>{body}</body>
-</html>"""
-
-
-def _wrap_span(text: str, fg: tuple | None, bg: tuple | None) -> str:
-    if not text:
-        return ""
-    styles = []
-    if fg:
-        styles.append(f"color:rgb({fg[0]},{fg[1]},{fg[2]})")
-    if bg:
-        styles.append(f"background:rgb({bg[0]},{bg[1]},{bg[2]})")
-    if styles:
-        return f'<span style="{";".join(styles)}">{_escape_html(text)}</span>'
-    return _escape_html(text)
-
-
-def _escape_html(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    stream = StringIO()
+    write_html(stream, (ansi_text,))
+    return stream.getvalue()

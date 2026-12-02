@@ -1,141 +1,138 @@
-"""终端渲染器 —— ANSI 输出 + 帧率控制 + 音频同步"""
+"""Stream character frames to a terminal at the source presentation rate."""
+
+from contextlib import contextmanager
+import math
 import sys
+from threading import Event
 import time
-import threading
+
 import colorama
-from utils.terminal_utils import (
-    hide_cursor, show_cursor, move_cursor_home, clear_screen,
-)
+
+from core.audio import PlaybackAudio
+from core.cell_frame import CellFrame, RESET
+from core.char_mapper import RenderOptions
+from core.media_decoder import MediaDecoder
+from core.playback import media_timeline, play_timeline
+from utils.terminal_utils import get_terminal_size
+
+_CANVAS_COLORS = "\x1b[38;2;255;255;255;48;2;0;0;0m"
 
 
 class TerminalRenderer:
-    """将预渲染的字符串帧按帧率输出到终端，支持音频同步"""
-
-    def __init__(self, fps: float = 30.0, audio_path: str | None = None):
-        colorama.init()
-        self.fps = fps
+    def __init__(self, fps: float = 30.0, audio_path: str | None = None, *, stream=None,
+                 stop_event: Event | None = None):
+        if stream is None:
+            colorama.just_fix_windows_console()
+            stream = sys.stdout
+        self.stream = stream
+        self.interactive = stream.isatty()
+        self.fps = fps if math.isfinite(fps) and fps > 0 else 30.0
         self.audio_path = audio_path
-        self._stop_event = threading.Event()
-        self._paused = threading.Event()
-        self._audio_started = False
+        self._external_stop = stop_event is not None
+        self._stop_event = stop_event if stop_event is not None else Event()
+        self._paused = Event()
+        self._previous: CellFrame | None = None
+        self._painted_rows = 0
+        self._audio = None
 
-    def render_frame(self, frame_str: str):
-        """渲染单帧（覆盖上一帧）"""
-        move_cursor_home()
-        sys.stdout.write(frame_str)
-        sys.stdout.flush()
-
-    def render_loop(self, frames: list[str], loop: bool = True):
-        """循环播放帧序列"""
-        hide_cursor()
-        self._stop_event.clear()
-        self._paused.clear()
-
-        frame_interval = 1.0 / self.fps if self.fps > 0 else 1.0 / 30.0
-
-        first_loop = True
-        while not self._stop_event.is_set():
-            if first_loop:
-                self._start_audio()
-                first_loop = False
-            elif loop:
-                self._stop_audio()
-                self._start_audio()
-
-            play_start_time = time.perf_counter()
-            paused_duration = 0.0
-            consecutive_drops = 0
-
-            i = 0
-            num_frames = len(frames)
-            while i < num_frames and not self._stop_event.is_set():
-                if self._paused.is_set():
-                    pause_start = time.perf_counter()
-                    while self._paused.is_set() and not self._stop_event.is_set():
-                        time.sleep(0.01)
-                    paused_duration += time.perf_counter() - pause_start
-
-                if self._stop_event.is_set():
-                    break
-
-                # 确定当前播放进度（秒）
-                if self._audio_started:
-                    try:
-                        import pygame
-                        audio_ms = pygame.mixer.music.get_pos()
-                    except Exception:
-                        audio_ms = -1
-                    if audio_ms >= 0:
-                        elapsed = audio_ms / 1000.0
-                    else:
-                        elapsed = time.perf_counter() - play_start_time - paused_duration
-                else:
-                    elapsed = time.perf_counter() - play_start_time - paused_duration
-
-                target_frame = int(elapsed / frame_interval)
-
-                # 主动跳帧以对齐音视频，并包含最大连续跳帧安全阀 (MAX_CONSECUTIVE_DROPS = 5)
-                if target_frame > i:
-                    if consecutive_drops < 5:
-                        dropped_count = min(target_frame - i, 5 - consecutive_drops)
-                        i += dropped_count
-                        consecutive_drops += dropped_count
-                        if i >= num_frames:
-                            break
-                    else:
-                        # 触发安全阀，强制渲染，防止画面完全静止
-                        consecutive_drops = 0
-                else:
-                    consecutive_drops = 0
-
-                self.render_frame(frames[i])
-
-                # 等待下一帧的渲染时间点
-                i += 1
-                next_frame_time = i * frame_interval
-
-                if self._audio_started:
-                    try:
-                        import pygame
-                        audio_ms = pygame.mixer.music.get_pos()
-                    except Exception:
-                        audio_ms = -1
-                    curr_elapsed = audio_ms / 1000.0 if audio_ms >= 0 else (time.perf_counter() - play_start_time - paused_duration)
-                else:
-                    curr_elapsed = time.perf_counter() - play_start_time - paused_duration
-
-                wait = next_frame_time - curr_elapsed
-                if wait > 0:
-                    time.sleep(wait)
-
-            if not loop:
-                break
-
-        self._stop_audio()
-        clear_screen()
-        show_cursor()
-
-    def _start_audio(self):
-        if not self.audio_path:
+    def render_frame(self, frame: CellFrame | str):
+        if not self.interactive:
+            self.stream.write((frame if isinstance(frame, str) else frame.to_ansi()) + "\n")
+            self.stream.flush()
             return
-        try:
-            import pygame
-            pygame.mixer.init(frequency=44100, size=-16, channels=2)
-            pygame.mixer.music.load(self.audio_path)
-            pygame.mixer.music.play()
-            self._audio_started = True
-        except Exception:
-            self._audio_started = False
+        if isinstance(frame, str):
+            self._previous = None
+            self._painted_rows = frame.count("\n") + 1
+            self.stream.write(_CANVAS_COLORS + "\x1b[H" + frame)
+            self.stream.flush()
+            return
 
-    def _stop_audio(self):
-        if self._audio_started:
+        previous = self._previous
+        if previous is None or frame.grid != previous.grid:
+            rows = range(frame.grid.rows)
+            parts = [_CANVAS_COLORS, "\x1b[2J"]
+        else:
+            rows = frame.changed_rows(previous)
+            parts = []
+        for row in rows:
+            parts.extend((f"\x1b[{row + 1};1H", _CANVAS_COLORS, frame.ansi_row(row)))
+        if parts:
+            self.stream.write("".join(parts))
+            self.stream.flush()
+        self._previous = frame
+        self._painted_rows = frame.grid.rows
+
+    @contextmanager
+    def _screen(self):
+        if self.interactive:
+            self.stream.write("\x1b[?25l")
+            self.stream.flush()
+        try:
+            yield
+        finally:
+            if self.interactive:
+                self.stream.write(f"{RESET}\x1b[?25h\x1b[{self._painted_rows + 1};1H")
+                self.stream.flush()
+            self._previous = None
+            self._painted_rows = 0
+
+    def _wait_until(self, epoch: float, timestamp: float) -> float:
+        while not self._stop_event.is_set():
+            if self._paused.is_set():
+                started = time.perf_counter()
+                while self._paused.is_set() and not self._stop_event.wait(0.02):
+                    pass
+                epoch += time.perf_counter() - started
+            remaining = epoch + timestamp - time.perf_counter()
+            if remaining <= 0 or self._stop_event.wait(min(remaining, 0.02)):
+                break
+        return epoch
+
+    def _run(self, frames, render, loop: bool, audio: PlaybackAudio, hold: bool = False):
+        if not self._external_stop:
+            self._stop_event.clear()
+        self._paused.clear()
+        with audio, self._screen():
+            self._audio = audio
             try:
-                import pygame
-                pygame.mixer.music.stop()
-                pygame.mixer.quit()
-            except Exception:
-                pass
-            self._audio_started = False
+                play_timeline(frames, fps=self.fps, loop=loop, stop=self._stop_event, audio=audio,
+                              present=self.render_frame, prepare=render, wait_until=self._wait_until)
+                if hold:
+                    while not self._stop_event.wait(0.1):
+                        pass
+            finally:
+                self._audio = None
+                self._stop_event.set()
+
+    def play(self, decoder: MediaDecoder, settings: RenderOptions, columns: int, loop: bool,
+             audio_enabled: bool = True):
+        previous_bounds = None
+        mapper = None
+
+        def render(pixels):
+            nonlocal previous_bounds, mapper
+            available_cols, available_rows = get_terminal_size(self.stream if self.interactive else None)
+            bounds = (min(columns, max(1, available_cols - 1)), max(1, available_rows - 1))
+            if bounds != previous_bounds:
+                mapper = settings.mapper(*bounds)
+                previous_bounds = bounds
+            return mapper.render(pixels)
+
+        audio_source = decoder if audio_enabled and decoder.media_type == "video" else None
+        is_image = decoder.media_type == "image"
+        hold = is_image and self.interactive and (loop or self._external_stop)
+        self._run(media_timeline(decoder), render, loop and not is_image,
+                  PlaybackAudio(audio_source, stop=self._stop_event), hold)
+
+    def render_loop(self, frames: list[CellFrame | str], loop: bool = True):
+        if not frames:
+            return
+
+        def timed():
+            for index, frame in enumerate(frames):
+                yield index / self.fps, (index + 1) / self.fps, frame
+
+        self._run(timed, lambda frame: frame, loop, PlaybackAudio(wav=self.audio_path))
 
     def stop(self):
         self._stop_event.set()
@@ -143,21 +140,13 @@ class TerminalRenderer:
 
     def pause(self):
         self._paused.set()
-        if self._audio_started:
-            try:
-                import pygame
-                pygame.mixer.music.pause()
-            except Exception:
-                pass
+        if self._audio is not None:
+            self._audio.pause()
 
     def resume(self):
+        if self._audio is not None:
+            self._audio.resume()
         self._paused.clear()
-        if self._audio_started:
-            try:
-                import pygame
-                pygame.mixer.music.unpause()
-            except Exception:
-                pass
 
     @property
     def is_playing(self) -> bool:
