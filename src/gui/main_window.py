@@ -55,6 +55,7 @@ class TerminalArtGUI:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="terminalart-export")
         self._export_job = None
         self._play_proc = None
+        self._pending_playback: tuple[list[str], bool] | None = None
         self._stopping_players = []
         self._closing = False
 
@@ -197,7 +198,12 @@ class TerminalArtGUI:
             code = self._play_proc.returncode
             self._stop_playback(update_status=False)
             self.status.set("播放结束" if code in (0, 130) else f"播放程序退出（{code}）")
+        was_stopping = bool(self._stopping_players)
         self._stopping_players = [player for player in self._stopping_players if player.poll() is None]
+        if self._pending_playback is not None and not self._stopping_players:
+            self._launch_pending_playback()
+        elif was_stopping and not self._stopping_players and self.status.get() == "正在停止播放…":
+            self.status.set("已停止播放")
         if self._export_job is not None:
             self._poll_export()
         if (self._closing and self._export_job is None and not self._preview.is_alive()
@@ -227,6 +233,16 @@ class TerminalArtGUI:
             command += ["--cols", str(round(self.controls.columns.get()))]
         if options.dither:
             command += ["--dither", options.dither]
+        self._pending_playback = command, terminal
+        if self._stopping_players:
+            self.stop_button.configure(state="normal")
+            self.status.set("正在停止上一次播放…")
+        else:
+            self._launch_pending_playback()
+
+    def _launch_pending_playback(self):
+        command, terminal = self._pending_playback
+        self._pending_playback = None
         flag = "CREATE_NEW_CONSOLE" if terminal else "CREATE_NO_WINDOW"
         try:
             self._play_proc = subprocess.Popen(
@@ -234,20 +250,24 @@ class TerminalArtGUI:
                 creationflags=getattr(subprocess, flag, 0),
             )
         except OSError as error:
+            self.stop_button.configure(state="disabled")
+            self.status.set("无法打开播放窗口")
             messagebox.showerror("无法打开播放窗口", str(error), parent=self.root)
             return
         self.stop_button.configure(state="normal")
         self.status.set("终端播放中" if terminal else "窗口播放中")
 
     def _stop_playback(self, update_status=True):
+        had_playback = bool(self._pending_playback or self._play_proc or self._stopping_players)
+        self._pending_playback = None
         if self._play_proc is not None:
             self._play_proc.stdin.close()
             if self._play_proc.poll() is None:
                 self._stopping_players.append(self._play_proc)
             self._play_proc = None
-            self.stop_button.configure(state="disabled")
-            if update_status:
-                self.status.set("已停止播放")
+        self.stop_button.configure(state="disabled")
+        if update_status and had_playback:
+            self.status.set("正在停止播放…" if self._stopping_players else "已停止播放")
 
     def _start_export(self):
         if self._export_job is not None:

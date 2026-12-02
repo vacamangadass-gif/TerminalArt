@@ -43,6 +43,25 @@ class PlayerViewportTests(unittest.TestCase):
         self.assertFalse(rgb[7::8].any())
         self.assertTrue((rgb[1:7:2, 0:4] == 255).all())
 
+    def test_source_sized_window_preserves_pixels_if_they_fit(self):
+        from gui.window_geometry import fit_video_size
+
+        self.assertEqual(fit_video_size((400, 711), (1280, 900)), (400, 711))
+        self.assertEqual(fit_video_size((1080, 1920), (1280, 900)), (506, 900))
+        self.assertEqual(fit_video_size((1920, 1080), (1280, 900)), (1280, 720))
+
+    def test_window_drag_keeps_video_aspect_and_opposite_edge(self):
+        from gui.window_geometry import lock_video_rect
+
+        source = (400, 800)
+        # Four pixels on each side plus a caption and toolbar.
+        chrome = (8, 80)
+        self.assertEqual(lock_video_rect((20, 30, 328, 710), 2, source, chrome),
+                         (20, 30, 328, 710))
+        proposed = (100, 30, 408, 850)
+        self.assertEqual(lock_video_rect(proposed, 1, source, chrome), (100, 30, 408, 710))
+        self.assertEqual(lock_video_rect(proposed, 3, source, chrome), (100, 30, 478, 850))
+
 
 class PlayerAudioTests(unittest.TestCase):
     def test_closing_interrupts_audio_extraction(self):

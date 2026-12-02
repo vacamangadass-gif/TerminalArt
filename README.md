@@ -59,7 +59,9 @@ uv run python -m main demo_C.gif --mode D --dither ordered --threshold 110
 uv run python -m main demo_A.gif --mode C --export art.mp4 --rows 100 --fps 30
 ```
 
-The player window centers the picture and refits it when you resize. **适应** (fit) shows the whole image, and **铺满** (fill) crops it to fill the window. **字格** adjusts character size. **字距** and **行距** add space in pixels. Press `F11` or double-click the picture for fullscreen. Press `Esc` to leave fullscreen or close the window.
+The player opens at the source dimensions and scales down to fit the monitor's work area. Dragging the window edges on Windows maintains the picture's aspect ratio. Narrow windows show a **设置** (settings) menu.
+
+**适应** (fit) shows the whole image, and **铺满** (fill) crops it to fill the window. **字格** adjusts character size. **字距** and **行距** add space in pixels. Press `F11` or double-click the picture for fullscreen. Press `Esc` to leave fullscreen or close the window.
 
 Use `--console-play` to play in the current terminal. `--cols` caps the terminal character width. `--loop 0` plays once, and `--no-audio` mutes playback.
 
